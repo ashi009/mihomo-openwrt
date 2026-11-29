@@ -1,0 +1,62 @@
+Subject: [PATCH] tun: retain the OpenWrt capture guard across service restarts
+
+Replace classifier chains in one netlink transaction. Keep the package TUN
+and live DNS hints available while the core is offline.
+
+diff --git a/redirect_linux.go b/redirect_linux.go
+--- a/redirect_linux.go
++++ b/redirect_linux.go
+@@ -134,7 +134,9 @@
+ 	}
+ 	var err error
+ 	if r.useNFTables {
+-		r.cleanupNFTables()
++		if !r.tunOptions.CapturePolicy.PackageManagedTun(r.tunOptions.Name) {
++			r.cleanupNFTables()
++		}
+ 		err = r.setupNFTables()
+ 	} else {
+ 		r.cleanupIPTables()
+diff --git a/redirect_nftables.go b/redirect_nftables.go
+--- a/redirect_nftables.go
++++ b/redirect_nftables.go
+@@ -27,6 +27,11 @@
+ 		Family: nftables.TableFamilyINet,
+ 	})
+ 
++	if r.tunOptions.CapturePolicy.PackageManagedTun(r.tunOptions.Name) {
++		if err := clearCaptureChains(nft, table, true); err != nil {
++			return err
++		}
++	}
+ 	err = r.nftablesCreateAddressSets(nft, table, false)
+ 	if err != nil {
+ 		return err
+@@ -342,6 +347,12 @@
+ 	if r.networkListener != nil {
+ 		r.networkMonitor.UnregisterCallback(r.networkListener)
+ 	}
++	if r.tunOptions.CapturePolicy.PackageManagedTun(r.tunOptions.Name) {
++		if err := SuspendCapture(r.tableName); err != nil {
++			r.logger.Error("suspend capture: ", err)
++		}
++		return
++	}
+ 	nft, err := nftables.New()
+ 	if err != nil {
+ 		return
+diff --git a/tun_linux.go b/tun_linux.go
+--- a/tun_linux.go
++++ b/tun_linux.go
+@@ -52,6 +52,11 @@
+ 		tunFd, err := open(options.Name, options.GSO)
+ 		if err != nil {
+ 			return nil, err
++		}
++		if options.CapturePolicy.PackageManagedTun(options.Name) {
++			if err := checkPersistentTun(tunFd, options.Name); err != nil {
++				return nil, E.Errors(err, unix.Close(tunFd))
++			}
+ 		}
+ 		tunLink, err := netlink.LinkByName(options.Name)
+ 		if err != nil {

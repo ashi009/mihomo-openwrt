@@ -3,7 +3,7 @@ set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 package=${1:?usage: package.sh APK_FILE}
 package=$(CDPATH= cd -- "$(dirname "$package")" && pwd)/$(basename "$package")
-docker run --rm -i --cap-add NET_ADMIN --network none -v "$package:/candidate.apk:ro" -v "$repo:/repo:ro" \
+docker run --rm -i --cap-add NET_ADMIN --device /dev/net/tun --network none -v "$package:/candidate.apk:ro" -v "$repo:/repo:ro" \
     mihomo-native-test:local sh -s <<'SH'
 set -eu
 mkdir -p /etc/init.d /etc/mihomo/tailnet
@@ -36,6 +36,7 @@ printf 'stop\nenable\nstart\n' > /tmp/expected-events
 cmp /tmp/service-events /tmp/expected-events
 sha256sum -c /tmp/state.sha256
 apk info --who-owns /usr/bin/mihomo
+test -e /sys/class/net/mihomo0/tun_flags
 
 apk del --no-network --repositories-file /dev/null mihomo-native
 mkdir -p /tmp/old/etc/init.d

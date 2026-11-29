@@ -18,11 +18,13 @@ to DNS clients. It requires the [native capture policy](patches/mihomo/),
 [nftables implementation](native/sing-tun/). The publisher also works
 without the sniffer patch.
 
-The learned nftables sets last only as long as the capture table. Service
-startup removes that table before reinstalling interception. Clients can
-reuse a cached address during this gap and after startup, until a new DNS
-reply repopulates the set. A surviving set after a crash also cannot
-enforce capture on its own when the TUN device disappears.
+The OpenWrt package creates a persistent `mihomo0` before the service
+starts. Stopping Mihomo removes its live interceptors and policy routes.
+The forward guard continues applying the capture classifier to packets
+routed away from the TUN. Reload and respawn replace the chains atomically
+while retaining DNS set elements and their kernel expiration times.
+Uninstalling the package removes the guard and TUN. A router reboot
+clears this in-memory state.
 
 The remaining [Tailscale patches](patches/tailscale/) support the native build.
 

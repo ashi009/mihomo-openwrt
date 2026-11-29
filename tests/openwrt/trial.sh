@@ -36,6 +36,7 @@ mkdir -p "$trial/tailnet"
 cp /etc/tailscale/tailscaled.state "$trial/tailnet/tailscaled.state"
 for dir in proxies rules ruleset ui; do cp -R "/etc/ShellCrash/$dir" "$trial/"; done
 cp /etc/ShellCrash/cache.db "$trial/cache.db"
+ip tuntap add dev mihomo0 mode tun
 "$trial/mihomo" -d "$trial" -f "$trial/config.yaml" > "$trial/core.log" 2>&1 &
 cpid=$!
 echo "$cpid" > "$trial/core.pid"

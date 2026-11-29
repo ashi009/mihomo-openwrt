@@ -69,7 +69,8 @@ if sys.argv[1:] == ['upstream']:
         end = query.index(b'\0', 12) + 5
         question = query[12:end]
         target = wire_name('edge.test')
-        cname = b'\xc0\x0c' + struct.pack('!HHIH', 5, 1, 3, len(target)) + target
+        ttl = 120 if question.startswith(wire_name('restart.test')) else 3
+        cname = b'\xc0\x0c' + struct.pack('!HHIH', 5, 1, ttl, len(target)) + target
         address = target + struct.pack('!HHIH', 1, 1, 60, 4) + socket.inet_aton('198.51.100.5')
         records = cname + address if question[-4:] == struct.pack('!HH', 1, 1) else b''
         response = query[:2] + struct.pack('!5H', 0x8180, 1, 2 if records else 0, 0, 0) + question + records
@@ -93,6 +94,13 @@ if len(sys.argv) > 1 and sys.argv[1] == 'tls-probe':
         echoed = False
     print('echo' if echoed else 'blocked')
     sys.exit()
+
+if sys.argv[1:2] == ['send-udp']:
+    # One client socket spans the crash, route cleanup and firewall reload.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        while True:
+            sender.sendto(b'restart-probe', (sys.argv[2], int(sys.argv[3])))
+            time.sleep(.01)
 
 if len(sys.argv)>1 and sys.argv[1]=='connect':
     try:
@@ -313,7 +321,7 @@ def start():
     for _ in range(100):
         time.sleep(.1)
         if p.poll() is not None:raise AssertionError('core exited')
-        if 'capture_select' in run('nft','list','ruleset') and json.loads(run('curl','-fsS','http://127.0.0.1:19090/configs'))['tun']['enable']:return p
+        if 'chain prerouting_udp_icmp' in run('nft','list','ruleset') and json.loads(run('curl','-fsS','http://127.0.0.1:19090/configs'))['tun']['enable']:return p
     raise AssertionError('capture not ready')
 try:
     core=start()
@@ -378,39 +386,69 @@ try:
     check('forwarding after TUN recreation','198.51.100.2',80,expected='echo')
     config['rules']=['MATCH,REJECT']
     (home/'config.json').write_text(json.dumps(config))
-    # Restart after abrupt death must replace stale state, not duplicate it.
-    core.kill();core.wait();run(*cleanup);run(*cleanup)
-    assert 'table inet mihomo {' not in run('nft','list','ruleset')
+    run('curl','-fsS','-X','PUT','http://127.0.0.1:19090/configs','-H','Content-Type: application/json','-d',json.dumps({'path':str(home/'config.json')}))
+    # Keep the client's address across the crash, cleanup, fw4 reload and
+    # respawn. Count packets at the target even if no reply reaches the client.
+    dest = '198.51.100.5'
+    assert ns('client','python3',__file__,'dns','10.66.0.1','udp','53','restart.test',dest).strip() == 'dns ok'
+    ns('target','nft','add','table','inet','witness')
+    ns('target','nft','add','chain','inet','witness','ingress','{ type filter hook prerouting priority raw; }')
+    ns('target','nft','add','rule','inet','witness','ingress','ip','daddr',dest,'meta','l4proto','{ tcp, udp }','th','dport','9443','counter')
+    iface = Path('/sys/class/net/mihomo0/ifindex')
+    device_index = iface.read_text()
+
+    def check_guard(stage):
+        assert iface.read_text() == device_index
+        assert dest in run('nft','list','set','inet','mihomo','dns4_capture')
+        for udp in [False, True]:
+            check(stage, dest, 9443, udp)
+        assert 'counter packets 0 bytes 0' in ns('target','nft','list','chain','inet','witness','ingress')
+
+    flow = sp.Popen(['ip','netns','exec','client','python3',__file__,'send-udp',dest,'9443'])
+    check_guard('live capture')
+    core.kill();core.wait()
+    check_guard('after SIGKILL')
+    run(*cleanup);run(*cleanup)
+    assert 'lookup 100' not in ip('rule')
+    check_guard('without policy routing')
+    run('fw4','reload')
+    check_guard('after firewall reload while stopped')
     check_foreign_rules()
     core=start()
+    check_guard('cached address after respawn')
     check_foreign_rules()
     check('capture after crash restart','198.51.100.2',80)
     check_cn()
     check('bypass after crash restart','198.51.100.2',8443,True,'echo')
     core.terminate();assert core.wait(timeout=15)==0;core=None
-    assert 'table inet mihomo {' not in run('nft','list','ruleset')
-    assert config['tun']['device'] not in ip('-br','link')
+    check_guard('after graceful stop')
+    assert flow.poll() is None
+    flow.terminate();flow.wait();flow=None
+    check('CN bypass while stopped','198.51.100.3',80,expected='echo')
+    assert 'chain prerouting_udp_icmp' not in run('nft','list','table','inet','mihomo')
     assert 'lookup 100' not in ip('rule')
     assert not list(Path('/etc/nftables.d').glob('*auto-redirect*'))
     check_foreign_rules()
-    print('PASS clean shutdown removes TUN, routes, nftables and fw4 include',flush=True)
     missing=json.loads(json.dumps(config))
     missing['tun']['capture-policy']['source-interfaces']=['missing-lan']
     (home/'missing.json').write_text(json.dumps(missing))
     failed=sp.run(['/test/mihomo','-t','-d',str(home),'-f',str(home/'missing.json')],stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
     assert failed.returncode!=0 and 'missing-lan' in failed.stdout,failed.stdout
-    assert 'table inet mihomo {' not in run('nft','list','ruleset')
+    assert 'chain prerouting_udp_icmp' not in run('nft','list','table','inet','mihomo')
     print('PASS missing LAN fails validation without installing interception',flush=True)
     occupied=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
     occupied.bind(('0.0.0.0',1053));occupied.listen()
     failed=sp.Popen(['/test/mihomo','-service','-d',str(home),'-f',str(home/'config.json')],stdout=log,stderr=log)
     assert failed.wait(timeout=10)!=0
     occupied.close()
-    assert 'table inet mihomo {' not in run('nft','list','ruleset')
+    assert 'chain prerouting_udp_icmp' not in run('nft','list','table','inet','mihomo')
     print('PASS DNS bind failure exits without installing interception',flush=True)
     # Stopping/crashing the core does not remove package-owned firewall policy.
     assert 'mh_tailnet' in run('nft','list','table','inet','fw4')
     run(*helper,'remove');run(*helper,'remove')
+    assert not iface.exists() and 'table inet mihomo {' not in run('nft','list','ruleset')
+    check('positive control after guard removal',dest,9443,True,'echo')
+    assert 'counter packets 0 ' not in ns('target','nft','list','chain','inet','witness','ingress')
     state=run('uci','export','firewall')
     assert 'mihomo_' not in state and 'lan_wan' in state
     assert Path('/etc/config/network').read_bytes()==network_before

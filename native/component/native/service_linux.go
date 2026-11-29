@@ -12,6 +12,7 @@ import (
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/nftables"
+	tun "github.com/metacubex/sing-tun"
 	"github.com/sagernet/netlink"
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
@@ -63,19 +64,26 @@ func Cleanup(path string) error {
 		if cfg.Tun.IPRoute2RuleIndex <= 0 || cfg.Tun.IPRoute2TableIndex <= 0 || cfg.Tun.Device == "" {
 			return errors.New("cleanup requires explicit capture rule/table indices and device")
 		}
-		nft, err := nftables.New()
-		if err != nil {
-			return err
-		}
-		tables, err := nft.ListTables()
-		add(err)
-		for _, t := range tables {
-			if t.Name == "mihomo" && t.Family == nftables.TableFamilyINet {
-				nft.DelTable(t)
-				add(nft.Flush())
+		managed := cfg.Tun.CapturePolicy.PackageManagedTun(cfg.Tun.Device)
+		if managed {
+			if err := tun.SuspendCapture("mihomo"); err != nil {
+				return err
 			}
+		} else {
+			nft, err := nftables.New()
+			if err != nil {
+				return err
+			}
+			tables, err := nft.ListTables()
+			add(err)
+			for _, t := range tables {
+				if t.Name == "mihomo" && t.Family == nftables.TableFamilyINet {
+					nft.DelTable(t)
+					add(nft.Flush())
+				}
+			}
+			nft.CloseLasting()
 		}
-		nft.CloseLasting()
 		rules, err := netlink.RuleList(unix.AF_INET)
 		add(err)
 		for _, rule := range rules {
@@ -88,7 +96,18 @@ func Cleanup(path string) error {
 			}
 		}
 		if link, err := netlink.LinkByName(cfg.Tun.Device); err == nil {
-			add(netlink.LinkDel(link))
+			if managed {
+				// SIGKILL leaves routes on a persistent TUN. Only clear this
+				// device's routes in the configured capture table.
+				filter := &netlink.Route{Table: cfg.Tun.IPRoute2TableIndex, LinkIndex: link.Attrs().Index}
+				routes, err := netlink.RouteListFiltered(netlink.FAMILY_ALL, filter, netlink.RT_FILTER_TABLE|netlink.RT_FILTER_OIF)
+				add(err)
+				for _, route := range routes {
+					add(netlink.RouteDel(&route))
+				}
+			} else {
+				add(netlink.LinkDel(link))
+			}
 		}
 		include := "/etc/nftables.d/0-mihomo-auto-redirect.nft"
 		if err := os.Remove(include); err == nil {

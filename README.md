@@ -37,6 +37,8 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 接口不存在或没有可用 IPv4 地址时启动失败，不会扩大捕获范围。
 修改 hostname 或 LAN 地址后需重启服务，重新读取主机信息。
 
+APK 创建持久的 `mihomo0` TUN，Mihomo 打开该设备收发包。停服期间，转发防护继续拦截按现有策略应接管的流量，DNS 分流记录按原 TTL 过期。
+
 APK 安装固定的 `tailscale0`、`mihomo0` 防火墙区域和各自的 LAN 转发规则，保留 masquerade 和 MSS 调整。
 捕获和 DNS 重定向只处理 LAN 入站。Tailnet 可以访问路由器服务及 LAN 主机；
 直接转发限制到 LAN。卸载删除包拥有的区域。

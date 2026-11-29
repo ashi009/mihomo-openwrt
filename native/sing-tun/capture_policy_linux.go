@@ -43,6 +43,14 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 		return []expr.Any{&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(n)}}
 	}
 	policy := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_select"})
+	if p.PackageManagedTun(r.tunOptions.Name) {
+		// The same classifier decides which packets may leave by ordinary
+		// forwarding when the TUN route or its policy rule disappears.
+		guard := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_guard", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityMangle, Type: nftables.ChainTypeFilter})
+		add(guard, meta(expr.MetaKeyOIFNAME, nftablesIfname(r.tunOptions.Name), false), bypass)
+		r.captureExclusions(nft, table, guard)
+		add(guard, nil, &expr.Verdict{Kind: expr.VerdictDrop})
+	}
 	dns := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_dns", Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest - 1), Type: nftables.ChainTypeNAT})
 	for _, c := range []*nftables.Chain{policy, dns} {
 		// Ingress ownership is independent of source prefixes: routed or
