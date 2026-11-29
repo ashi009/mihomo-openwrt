@@ -1,31 +1,30 @@
-From 109a52f6ff462b3661af4cd61656d8a344779eee Mon Sep 17 00:00:00 2001
+From a0ba68671fad4ee17637cbf76107204ad5e1ec21 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
-Date: Sun, 29 Nov 2026 14:52:11 +0800
-Subject: [PATCH] dns: publish IPv4 answers to the native capture policy
+Date: Sun, 29 Nov 2026 23:48:41 +0800
+Subject: [PATCH] capture: publish real IPv4 decisions to timed nftables sets
 
-Publish the queried addresses and their effective TTL before answering
-the client. Match the bypass provider shared with the rule engine and
-return SERVFAIL if the kernel cannot install the decision.
+Use the capture policy domain provider to classify returned IPv4
+addresses. Install the kernel decision before sending the DNS reply
+and propagate publication errors. Keep local hosts answers available
+to other DNS observers.
 ---
- config/config.go         | 11 +++++++
- dns/service.go           | 62 +++++++++++++++++++++++++++++++++++++++-
- hub/executor/executor.go |  7 +++++
- 3 files changed, 79 insertions(+), 1 deletion(-)
+ config/config.go         | 11 +++++++++++
+ dns/capture.go           | 30 ++++++++++++++++++++++++++++++
+ hub/executor/executor.go |  7 +++++++
+ 3 files changed, 48 insertions(+)
+ create mode 100644 dns/capture.go
 
 diff --git a/config/config.go b/config/config.go
-index f591c55..fae18fd 100644
+index 6ef0920..aa10056 100644
 --- a/config/config.go
 +++ b/config/config.go
-@@ -152,6 +152,7 @@ type NTP struct {
- 
+@@ -153,4 +153,5 @@ type NTP struct {
  // DNS config
  type DNS struct {
 +	CaptureBypass         P.RuleProvider
  	Enable                bool
  	PreferH3              bool
- 	IPv6                  bool
-@@ -744,6 +745,16 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
- 	if err != nil {
+@@ -747,4 +748,14 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  		return nil, err
  	}
 +	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil && policy.DNSBypassDomainSet != "" {
@@ -40,123 +39,60 @@ index f591c55..fae18fd 100644
 +	}
  	config.DNS = dnsCfg
  
- 	err = parseTun(rawCfg.Tun, dnsCfg, config.General)
-diff --git a/dns/service.go b/dns/service.go
-index 12e1781..aa78367 100644
---- a/dns/service.go
-+++ b/dns/service.go
-@@ -3,6 +3,8 @@ package dns
- import (
- 	"context"
- 	"errors"
+diff --git a/dns/capture.go b/dns/capture.go
+new file mode 100644
+index 0000000..05df8a5
+--- /dev/null
++++ b/dns/capture.go
+@@ -0,0 +1,30 @@
++package dns
++
++import (
++	"maps"
 +	"net/netip"
-+	"strings"
- 
- 	"github.com/metacubex/mihomo/component/resolver"
- 	icontext "github.com/metacubex/mihomo/context"
-@@ -10,7 +12,8 @@ import (
- )
- 
- type Service struct {
--	handler handler
-+	handler      handler
-+	OnIPv4Answer func(host string, ttls map[netip.Addr]uint32) error
- }
- 
- // ServeMsg implement [resolver.Service] ResolveMsg
-@@ -24,6 +27,17 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
- 		return r, err
- 	}
- 
-+	if s.OnIPv4Answer != nil && r != nil && r.Rcode == D.RcodeSuccess {
-+		q := msg.Question[0]
-+		if q.Qtype == D.TypeA && q.Qclass == D.ClassINET {
-+			if ttls := answerTTLs(q.Name, r.Answer); len(ttls) != 0 {
-+				if err := s.OnIPv4Answer(strings.TrimSuffix(strings.ToLower(q.Name), "."), ttls); err != nil {
-+					return nil, err
-+				}
++)
++
++// SetCaptureIPv4 publishes routable answers before recording or serving them.
++func (s *Service) SetCaptureIPv4(publish func(string, map[netip.Addr]uint32) error) {
++	next := s.onIPv4
++	s.onIPv4 = func(host string, ttls map[netip.Addr]uint32) error {
++		routable := ttls
++		for ip := range ttls {
++			if !ip.IsGlobalUnicast() {
++				routable = maps.Clone(ttls)
++				maps.DeleteFunc(routable, func(ip netip.Addr, _ uint32) bool { return !ip.IsGlobalUnicast() })
++				break
 +			}
 +		}
-+	}
-+
- 	// echo back EDNS0: if the client asked with an OPT, reply with our own OPT.
- 	// OPT is a per-hop pseudo-record (RFC 6891), so we generate it here instead of
- 	// caching/forwarding the upstream one. Doing it at this convergence point covers
-@@ -38,6 +52,52 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
- 	return r, nil
- }
- 
-+// Follow only the queried name's alias chain and honor its shortest TTL.
-+func answerTTLs(name string, answers []D.RR) map[netip.Addr]uint32 {
-+	limit := ^uint32(0)
-+	var aliases map[string]*D.CNAME
-+	for _, rr := range answers {
-+		if c, ok := rr.(*D.CNAME); ok && c.Hdr.Class == D.ClassINET {
-+			if aliases == nil {
-+				aliases = make(map[string]*D.CNAME)
++		if len(routable) != 0 {
++			if err := publish(host, routable); err != nil {
++				return err
 +			}
-+			aliases[strings.ToLower(c.Hdr.Name)] = c
 +		}
++		if next != nil {
++			return next(host, ttls)
++		}
++		return nil
 +	}
-+	for hops := 0; len(aliases) > 0; hops++ {
-+		c := aliases[strings.ToLower(name)]
-+		if c == nil {
-+			break
-+		}
-+		if hops >= len(aliases) {
-+			return nil
-+		}
-+		limit = min(limit, c.Hdr.Ttl)
-+		name = c.Target
-+	}
-+
-+	var ttls map[netip.Addr]uint32
-+	for _, rr := range answers {
-+		a, ok := rr.(*D.A)
-+		if !ok || a.Hdr.Class != D.ClassINET || !strings.EqualFold(a.Hdr.Name, name) {
-+			continue
-+		}
-+		ip, ok := netip.AddrFromSlice(a.A)
-+		ip = ip.Unmap()
-+		if !ok || !ip.Is4() || !ip.IsGlobalUnicast() {
-+			continue
-+		}
-+		if ttls == nil {
-+			ttls = make(map[netip.Addr]uint32)
-+		}
-+		ttl := min(a.Hdr.Ttl, limit)
-+		if old, exists := ttls[ip]; !exists || ttl < old {
-+			ttls[ip] = ttl
-+		}
-+	}
-+	return ttls
 +}
-+
- var _ resolver.Service = (*Service)(nil)
- 
- func NewService(resolver resolver.Resolver, mapper *ResolverEnhancer) *Service {
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 96a5b8b..5b44328 100644
+index 0970ef4..14d378a 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -42,6 +42,7 @@ import (
- 	"github.com/metacubex/mihomo/log"
+@@ -43,4 +43,5 @@ import (
  	"github.com/metacubex/mihomo/ntp/ntp"
  	"github.com/metacubex/mihomo/tunnel"
 +	"github.com/metacubex/sing-tun"
  )
  
- var mux sync.Mutex
-@@ -299,6 +300,12 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
- 	}
+@@ -302,4 +303,10 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  
  	s := dns.NewService(r, m)
 +	if provider := c.CaptureBypass; provider != nil {
-+		s.OnIPv4Answer = func(host string, ttls map[netip.Addr]uint32) error {
++		s.SetCaptureIPv4(func(host string, ttls map[netip.Addr]uint32) error {
 +			direct := provider.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
 +			return tun.UpdateCaptureDNS("mihomo", ttls, direct)
-+		}
++		})
 +	}
  
  	resolver.DefaultResolver = r
- 	resolver.DefaultHostMapper = m
