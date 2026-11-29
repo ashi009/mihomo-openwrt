@@ -1,5 +1,5 @@
 // Shared IPv4 proxy scope and DNS exceptions.
-function(lanInterfaces=['br-lan'], mtu=1500) {
+function(lanInterfaces=['br-lan'], mtu=1500, dnsBypassDomainSet='cn-domain') {
   // Console goes to logd; dashboard subscribers still receive info/debug events.
   'log-level': 'warning',
   // Match the existing router/FlClash health-check timing semantics.
@@ -31,22 +31,21 @@ function(lanInterfaces=['br-lan'], mtu=1500) {
       'source-interfaces': lanInterfaces,
       sources: [],
       'dns6-sources': ['fd00::/8', 'fe80::/10'],
-      'fake-ip': '28.0.0.0/8',
       ports: [22, 80, 443, 8080, 8443],
       'udp-bypass': [443, 8443],
       'dns-port': 1053,
       'bypass-mark': 7894,
       'bypass-gids': [7890],
       'dns-bypass-gids': [453, 7890],
-    },
+    } + (if dnsBypassDomainSet == null then { 'fake-ip': '28.0.0.0/8' }
+         else { 'dns-bypass-domain-set': dnsBypassDomainSet }),
   },
   dns: {
     enable: true,
     listen: '0.0.0.0:1053',
     ipv6: false,
-    'enhanced-mode': 'fake-ip',
-    'fake-ip-range': '28.0.0.1/8',
     'direct-nameserver': ['127.0.0.1:53'],
-  },
+  } + (if dnsBypassDomainSet == null then { 'enhanced-mode': 'fake-ip', 'fake-ip-range': '28.0.0.1/8' }
+       else { 'enhanced-mode': 'redir-host' }),
   sniffer: { enable: false },
 }

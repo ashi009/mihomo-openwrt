@@ -115,7 +115,10 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 	// before UDP conntrack marks are restored, not only in the NAT chain.
 	// Fake addresses still need Mihomo even if a provider includes them.
 	if len(*r.routeExcludeAddressSet) > 0 {
-		matches := prefixExpr(p.FakeIP, false, true)
+		var matches []expr.Any
+		if p.FakeIP.IsValid() {
+			matches = prefixExpr(p.FakeIP, false, true)
+		}
 		matches = append(matches, nftablesCreateDestinationIPSetExprs(3, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false)...)
 		add(policy, matches, bypass)
 	}
@@ -125,7 +128,22 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 		add(policy, proto(protocol), &expr.Verdict{Kind: expr.VerdictGoto, Chain: transport.Name})
 	}
 	add(policy, nil, bypass)
-	add(transport, prefixExpr(p.FakeIP, false, false), &expr.Verdict{Kind: expr.VerdictReturn})
+	if p.FakeIP.IsValid() {
+		add(transport, prefixExpr(p.FakeIP, false, false), &expr.Verdict{Kind: expr.VerdictReturn})
+	}
+	if p.DNSBypassDomainSet != "" {
+		for _, entry := range []struct {
+			name    string
+			verdict expr.VerdictKind
+		}{{dnsDirectSet, expr.VerdictAccept}, {dnsCaptureSet, expr.VerdictReturn}} {
+			set := captureDNSSet(table, entry.name)
+			if err := nft.AddSet(set, nil); err != nil {
+				return err
+			}
+			matches := nftablesCreateDestinationIPSetExprs(set.ID, set.Name, nftables.TableFamilyIPv4, false)
+			add(transport, matches, &expr.Verdict{Kind: entry.verdict})
+		}
+	}
 	for _, n := range p.Ports {
 		add(transport, port(n), &expr.Verdict{Kind: expr.VerdictReturn})
 	}

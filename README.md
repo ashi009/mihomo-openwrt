@@ -41,9 +41,15 @@ APK 安装固定的 `tailscale0`、`mihomo0` 防火墙区域和各自的 LAN 转
 捕获和 DNS 重定向只处理 LAN 入站。Tailnet 可以访问路由器服务及 LAN 主机；
 直接转发限制到 LAN。卸载删除包拥有的区域。
 
-原生捕获策略通过 `route-exclude-address-set: [cn-ip]` 将同名 IP 规则集交给
-nftables，随规则集更新同步。真实 CN-IP 目的地址直接转发，跳过 Mihomo 的规则判断；
-fake-IP 仍进入 Mihomo，CN-domain 规则也保留在那里。已有端口及 UDP 例外不变。
+原生配置使用 `redir-host` 返回真实 IPv4。LAN 流量先应用已有的地址和 UDP 端口例外，
+`cn-ip` 命中即直连。DNS 应答命中 `tun.capture-policy.dns-bypass-domain-set`
+指定的域名规则集（默认 `cn-domain`）时，该 IP 在内核直连，优先于 Mihomo 的策略组。
+其余应答 IP 的 TCP/UDP 连接按任意目的端口进入 Mihomo，由现有规则选出口。
+
+内核只记录实际应答的 IPv4，按 DNS TTL 到期；CNAME 取整条链的最短 TTL。
+同一 IP 采用最近一次应答的分类。未观察到 DNS、记录过期或重建 TUN 后，
+新连接先按 `ports` 捕获，下一次 DNS 应答会重新分类。
+`router.jsonnet` 对只有 `cn-ip` 的旧配置沿用 fake-IP。
 
 新路由器可在本机用 OAuth 换取一次性、非临时节点的 auth key。
 OAuth 客户端需要 `auth_keys` 权限及相应的 tags，见

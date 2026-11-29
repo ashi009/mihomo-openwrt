@@ -1,0 +1,162 @@
+From 109a52f6ff462b3661af4cd61656d8a344779eee Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 14:52:11 +0800
+Subject: [PATCH] dns: publish IPv4 answers to the native capture policy
+
+Publish the queried addresses and their effective TTL before answering
+the client. Match the bypass provider shared with the rule engine and
+return SERVFAIL if the kernel cannot install the decision.
+---
+ config/config.go         | 11 +++++++
+ dns/service.go           | 62 +++++++++++++++++++++++++++++++++++++++-
+ hub/executor/executor.go |  7 +++++
+ 3 files changed, 79 insertions(+), 1 deletion(-)
+
+diff --git a/config/config.go b/config/config.go
+index f591c55..fae18fd 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -152,6 +152,7 @@ type NTP struct {
+ 
+ // DNS config
+ type DNS struct {
++	CaptureBypass         P.RuleProvider
+ 	Enable                bool
+ 	PreferH3              bool
+ 	IPv6                  bool
+@@ -744,6 +745,16 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil && policy.DNSBypassDomainSet != "" {
++		provider := ruleProviders[policy.DNSBypassDomainSet]
++		if provider == nil || provider.Behavior() != P.Domain {
++			return nil, fmt.Errorf("dns-bypass-domain-set requires a domain rule provider: %s", policy.DNSBypassDomainSet)
++		}
++		if dnsCfg.EnhancedMode != C.DNSMapping {
++			return nil, fmt.Errorf("dns-bypass-domain-set requires redir-host DNS")
++		}
++		dnsCfg.CaptureBypass = provider
++	}
+ 	config.DNS = dnsCfg
+ 
+ 	err = parseTun(rawCfg.Tun, dnsCfg, config.General)
+diff --git a/dns/service.go b/dns/service.go
+index 12e1781..aa78367 100644
+--- a/dns/service.go
++++ b/dns/service.go
+@@ -3,6 +3,8 @@ package dns
+ import (
+ 	"context"
+ 	"errors"
++	"net/netip"
++	"strings"
+ 
+ 	"github.com/metacubex/mihomo/component/resolver"
+ 	icontext "github.com/metacubex/mihomo/context"
+@@ -10,7 +12,8 @@ import (
+ )
+ 
+ type Service struct {
+-	handler handler
++	handler      handler
++	OnIPv4Answer func(host string, ttls map[netip.Addr]uint32) error
+ }
+ 
+ // ServeMsg implement [resolver.Service] ResolveMsg
+@@ -24,6 +27,17 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 		return r, err
+ 	}
+ 
++	if s.OnIPv4Answer != nil && r != nil && r.Rcode == D.RcodeSuccess {
++		q := msg.Question[0]
++		if q.Qtype == D.TypeA && q.Qclass == D.ClassINET {
++			if ttls := answerTTLs(q.Name, r.Answer); len(ttls) != 0 {
++				if err := s.OnIPv4Answer(strings.TrimSuffix(strings.ToLower(q.Name), "."), ttls); err != nil {
++					return nil, err
++				}
++			}
++		}
++	}
++
+ 	// echo back EDNS0: if the client asked with an OPT, reply with our own OPT.
+ 	// OPT is a per-hop pseudo-record (RFC 6891), so we generate it here instead of
+ 	// caching/forwarding the upstream one. Doing it at this convergence point covers
+@@ -38,6 +52,52 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 	return r, nil
+ }
+ 
++// Follow only the queried name's alias chain and honor its shortest TTL.
++func answerTTLs(name string, answers []D.RR) map[netip.Addr]uint32 {
++	limit := ^uint32(0)
++	var aliases map[string]*D.CNAME
++	for _, rr := range answers {
++		if c, ok := rr.(*D.CNAME); ok && c.Hdr.Class == D.ClassINET {
++			if aliases == nil {
++				aliases = make(map[string]*D.CNAME)
++			}
++			aliases[strings.ToLower(c.Hdr.Name)] = c
++		}
++	}
++	for hops := 0; len(aliases) > 0; hops++ {
++		c := aliases[strings.ToLower(name)]
++		if c == nil {
++			break
++		}
++		if hops >= len(aliases) {
++			return nil
++		}
++		limit = min(limit, c.Hdr.Ttl)
++		name = c.Target
++	}
++
++	var ttls map[netip.Addr]uint32
++	for _, rr := range answers {
++		a, ok := rr.(*D.A)
++		if !ok || a.Hdr.Class != D.ClassINET || !strings.EqualFold(a.Hdr.Name, name) {
++			continue
++		}
++		ip, ok := netip.AddrFromSlice(a.A)
++		ip = ip.Unmap()
++		if !ok || !ip.Is4() || !ip.IsGlobalUnicast() {
++			continue
++		}
++		if ttls == nil {
++			ttls = make(map[netip.Addr]uint32)
++		}
++		ttl := min(a.Hdr.Ttl, limit)
++		if old, exists := ttls[ip]; !exists || ttl < old {
++			ttls[ip] = ttl
++		}
++	}
++	return ttls
++}
++
+ var _ resolver.Service = (*Service)(nil)
+ 
+ func NewService(resolver resolver.Resolver, mapper *ResolverEnhancer) *Service {
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 96a5b8b..5b44328 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -42,6 +42,7 @@ import (
+ 	"github.com/metacubex/mihomo/log"
+ 	"github.com/metacubex/mihomo/ntp/ntp"
+ 	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/sing-tun"
+ )
+ 
+ var mux sync.Mutex
+@@ -299,6 +300,12 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+ 	}
+ 
+ 	s := dns.NewService(r, m)
++	if provider := c.CaptureBypass; provider != nil {
++		s.OnIPv4Answer = func(host string, ttls map[netip.Addr]uint32) error {
++			direct := provider.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
++			return tun.UpdateCaptureDNS("mihomo", ttls, direct)
++		}
++	}
+ 
+ 	resolver.DefaultResolver = r
+ 	resolver.DefaultHostMapper = m

@@ -38,11 +38,28 @@ if len(sys.argv)>1 and sys.argv[1]=='echo':
                 try:c.settimeout(1);c.sendall(c.recv(2048))
                 except OSError:pass
                 c.close()
-    for addr in (sys.argv[2].split(',') if len(sys.argv)>2 else ['198.51.100.2','198.51.100.3','198.51.100.4','192.168.70.2','28.1.1.1','fd77::2']):
-        for port in (list(map(int,sys.argv[3].split(','))) if len(sys.argv)>3 else [22,53,80,443,8080,8443,18081]):
+    for addr in (sys.argv[2].split(',') if len(sys.argv)>2 else ['198.51.100.2','198.51.100.3','198.51.100.4','198.51.100.5','198.51.100.6','192.168.70.2','28.1.1.1','fd77::2']):
+        for port in (list(map(int,sys.argv[3].split(','))) if len(sys.argv)>3 else [22,53,80,443,8080,8443,9443,18081]):
             for udp in [False,True]:threading.Thread(target=serve,args=(addr,port,udp),daemon=True).start()
     time.sleep(300)
     sys.exit()
+
+if sys.argv[1:] == ['upstream']:
+    def wire_name(name):
+        return b''.join(bytes([len(label)]) + label.encode() for label in name.split('.')) + b'\0'
+
+    upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    upstream.bind(('127.0.0.1', 15353))
+    while True:
+        query, peer = upstream.recvfrom(2048)
+        end = query.index(b'\0', 12) + 5
+        question = query[12:end]
+        target = wire_name('edge.test')
+        cname = b'\xc0\x0c' + struct.pack('!HHIH', 5, 1, 3, len(target)) + target
+        address = target + struct.pack('!HHIH', 1, 1, 60, 4) + socket.inet_aton('198.51.100.5')
+        records = cname + address if question[-4:] == struct.pack('!HH', 1, 1) else b''
+        response = query[:2] + struct.pack('!5H', 0x8180, 1, 2 if records else 0, 0, 0) + question + records
+        upstream.sendto(response, peer)
 
 if len(sys.argv)>1 and sys.argv[1]=='connect':
     try:
@@ -69,12 +86,14 @@ if len(sys.argv)>1 and sys.argv[1] in ['probe','flow']:
 
 if len(sys.argv)>1 and sys.argv[1]=='dns':
     host=sys.argv[2];tcp=sys.argv[3]=='tcp'
-    q=struct.pack('!6H',1234,0x100,1,0,0,0)+b'\x05probe\x04test\x00'+struct.pack('!2H',1,1)
+    name, address = sys.argv[5:7] if len(sys.argv)>5 else ('probe.test', '192.0.2.42')
+    qname = b''.join(bytes([len(label)]) + label.encode() for label in name.split('.')) + b'\x00'
+    q=struct.pack('!6H',1234,0x100,1,0,0,0)+qname+struct.pack('!2H',1,1)
     s=socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET,socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM)
     s.settimeout(2);s.connect((host,int(sys.argv[4]) if len(sys.argv)>4 else 53))
     s.sendall(struct.pack('!H',len(q))+q if tcp else q)
     answer=s.recv(2048)
-    assert socket.inet_aton('192.0.2.42') in answer,answer
+    assert socket.inet_aton(address) in answer,answer
     print('dns ok');sys.exit()
 
 def ip(*args):return run('ip',*args)
@@ -98,7 +117,7 @@ ip('route','add','10.66.0.99/32','via','100.99.0.2')
 ns('client','ip','route','add','10.66.0.99/32','via','10.66.0.1')
 ns('client','ip','addr','add','10.67.0.2/24','dev','br-lanpeer')
 ip('route','add','10.67.0.0/24','dev','br-lan')
-for prefix in ['198.51.100.2/32','198.51.100.3/32','198.51.100.4/32','192.168.70.2/32','28.1.1.1/32']:ns('target','ip','addr','add',prefix,'dev','lo');ip('route','add',prefix,'via','203.0.113.2')
+for prefix in ['198.51.100.2/32','198.51.100.3/32','198.51.100.4/32','198.51.100.5/32','198.51.100.6/32','192.168.70.2/32','28.1.1.1/32']:ns('target','ip','addr','add',prefix,'dev','lo');ip('route','add',prefix,'via','203.0.113.2')
 for namespace,device,addr in [(None,'br-lan','fd66::1/64'),('client','br-lanpeer','fd66::2/64'),(None,'tailscale0','fd99::1/64'),('tailclient','tailscale0peer','fd99::2/64'),(None,'wan','fd77::1/64'),('target','wanpeer','fd77::2/64')]:
     args=['ip','-6','addr','add',addr,'dev',device,'nodad'];ns(namespace,*args) if namespace else run(*args)
 ns('client','ip','-6','route','add','default','via','fd66::1');ns('target','ip','-6','route','add','default','via','fd77::1')
@@ -151,6 +170,7 @@ print('PASS package reapplies idempotently and preserves network config and pend
 echo=sp.Popen(['ip','netns','exec','target','python3',__file__,'echo'])
 lan_echo=sp.Popen(['ip','netns','exec','client','python3',__file__,'echo','10.66.0.2','53,80,7890'])
 tail_echo=sp.Popen(['ip','netns','exec','tailclient','python3',__file__,'echo','100.99.0.2','80','100.99.0.1'])
+upstream=sp.Popen(['python3',__file__,'upstream'])
 router_echo=sp.Popen(['python3',__file__,'echo','10.66.0.1','18082'])
 time.sleep(.3)
 # A neighbouring Tailscale rule must survive TUN setup, reconfiguration and stop.
@@ -179,6 +199,44 @@ def check_cn():
     check('non-CN still captured','198.51.100.2',80)
     check('fake IP wins over provider overlap','28.1.1.1',18081)
     check('fake UDP wins over provider overlap','28.1.1.1',18081,True)
+def check_dns_capture():
+    def resolve(name, addr):
+        assert ns('client','python3',__file__,'dns','10.66.0.1','udp','53',name,addr).strip() == 'dns ok'
+    def select(name):
+        run('curl','-fsS','-X','PUT','http://127.0.0.1:19090/proxies/GoogleAI',
+            '-H','Content-Type: application/json','-d',json.dumps({'name':name}))
+
+    ai, download = '198.51.100.5', '198.51.100.6'
+    check('unseen IP uses port fallback',ai,9443,expected='echo')
+    check('unseen download IP uses port fallback',download,80)
+    resolve('ai.test',ai)
+    resolve('download.test',download)
+    resolve('cn-ip.test','198.51.100.3')
+    check('CN IP overrides learned capture','198.51.100.3',80,expected='echo')
+    check('CN domain bypasses MATCH REJECT',download,80,expected='echo')
+    check('GoogleAI DIRECT forwards real IP',ai,9443,expected='echo')
+    select('REJECT')
+    check('GoogleAI REJECT captures nonstandard TCP',ai,9443)
+    check('GoogleAI REJECT captures nonstandard UDP',ai,9443,True)
+    check('learned IP preserves QUIC exception',ai,443,True,'echo')
+    # Hosts answers have a 10s TTL. Refresh just one entry, then cross the
+    # original deadline to distinguish renewal from an idempotent set add.
+    time.sleep(5)
+    resolve('ai.test',ai)
+    time.sleep(5)
+    check('expired domain reverts to port fallback',download,80)
+    check('renewed DNS capture survives initial TTL',ai,9443)
+    time.sleep(5)
+    check('expired capture reverts to port fallback',ai,9443,expected='echo')
+    resolve('vertex.test',ai)
+    select('DIRECT')
+    check('upstream CNAME selects GoogleAI DIRECT',ai,9443,expected='echo')
+    select('REJECT')
+    check('upstream CNAME selects GoogleAI REJECT',ai,9443)
+    time.sleep(3.2)
+    check('CNAME TTL limits capture before A expires',ai,9443,expected='echo')
+    select('DIRECT')
+
 def check_tailnet():
     for udp in [False,True]:
         for port in [53,80,7890]:check('tailnet reaches LAN unchanged','10.66.0.2',port,udp,'echo',namespace='tailclient')
@@ -219,6 +277,11 @@ try:
     flow.stdin.write('probe\n');flow.stdin.flush();assert flow.stdout.readline().strip()=='echo'
     flow.terminate();flow.wait();flow=None
     print('PASS provider update bypasses an already captured UDP flow',flush=True)
+    check_dns_capture()
+    check('real address in former fake pool follows CN bypass','28.1.1.1',18081,expected='echo')
+    config['tun']['capture-policy']['fake-ip'] = '28.0.0.0/8'
+    (home/'config.json').write_text(json.dumps(config))
+    run('curl','-fsS','-X','PUT','http://127.0.0.1:19090/configs','-H','Content-Type: application/json','-d',json.dumps({'path':str(home/'config.json')}))
     check_cn()
     update_bypass(['198.51.100.4/32'])
     check('removed CN address recaptured','198.51.100.3',80)
@@ -301,7 +364,7 @@ try:
     check('removed package leaves no tailnet forwarding allow','10.66.0.2',7890,namespace='tailclient')
     print('PASS package removal deletes only owned UCI permissions',flush=True)
 finally:
-    for process in [lan_echo,tail_echo,router_echo]:process.terminate();process.wait()
+    for process in [lan_echo,tail_echo,router_echo,upstream]:process.terminate();process.wait()
     if flow and flow.poll() is None:flow.terminate();flow.wait()
     if core and core.poll() is None:core.terminate();core.wait(timeout=15)
     echo.terminate();echo.wait()
