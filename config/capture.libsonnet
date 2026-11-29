@@ -47,5 +47,11 @@ function(lanInterfaces=['br-lan'], mtu=1500, dnsBypassDomainSet='cn-domain') {
     'direct-nameserver': ['127.0.0.1:53'],
   } + (if dnsBypassDomainSet == null then { 'enhanced-mode': 'fake-ip', 'fake-ip-range': '28.0.0.1/8' }
        else { 'enhanced-mode': 'redir-host' }),
-  sniffer: { enable: false },
+  sniffer: if dnsBypassDomainSet == null then { enable: false } else {
+    enable: true,
+    'sniff-dns-collision': true,
+    'force-dns-mapping': false,
+    'parse-pure-ip': false,
+    sniff: { TLS: { ports: [443], 'override-destination': true } },
+  },
 }

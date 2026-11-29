@@ -10,7 +10,8 @@ capture() + {
     'download.test': '198.51.100.6',
     'cn-ip.test': '198.51.100.3',
   },
-  'proxy-groups': [{ name: 'GoogleAI', type: 'select', proxies: ['DIRECT', 'REJECT'] }],
+  proxies: [{ name: 'verify-host', type: 'http', server: '127.0.0.1', port: 19081 }],
+  'proxy-groups': [{ name: 'GoogleAI', type: 'select', proxies: ['DIRECT', 'REJECT', 'verify-host'] }],
   'rule-providers': {
     'cn-ip': { type: 'file', behavior: 'ipcidr', format: 'yaml', path: './cn-ip.yaml' },
     'cn-domain': { type: 'inline', behavior: 'domain', payload: ['download.test'] },

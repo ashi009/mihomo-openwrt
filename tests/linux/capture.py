@@ -44,6 +44,20 @@ if len(sys.argv)>1 and sys.argv[1]=='echo':
     time.sleep(300)
     sys.exit()
 
+if sys.argv[1:] == ['verify-host']:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            if self.path != 'vertex.test:443':
+                self.send_error(403)
+                return
+            self.send_response_only(200)
+            self.end_headers()
+            self.wfile.write(self.rfile.read(1))
+
+    HTTPServer(('127.0.0.1', 19081), Proxy).serve_forever()
+
 if sys.argv[1:] == ['upstream']:
     def wire_name(name):
         return b''.join(bytes([len(label)]) + label.encode() for label in name.split('.')) + b'\0'
@@ -60,6 +74,25 @@ if sys.argv[1:] == ['upstream']:
         records = cname + address if question[-4:] == struct.pack('!HH', 1, 1) else b''
         response = query[:2] + struct.pack('!5H', 0x8180, 1, 2 if records else 0, 0, 0) + question + records
         upstream.sendto(response, peer)
+
+if len(sys.argv) > 1 and sys.argv[1] == 'tls-probe':
+    import ssl
+    out = ssl.MemoryBIO()
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).wrap_bio(
+        ssl.MemoryBIO(), out, server_hostname=sys.argv[3])
+    try:
+        tls.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    hello = out.read()
+    try:
+        with socket.create_connection((sys.argv[2], 443), timeout=2) as client:
+            client.sendall(hello)
+            echoed = client.recv(1) == hello[:1]
+    except OSError:
+        echoed = False
+    print('echo' if echoed else 'blocked')
+    sys.exit()
 
 if len(sys.argv)>1 and sys.argv[1]=='connect':
     try:
@@ -171,6 +204,7 @@ echo=sp.Popen(['ip','netns','exec','target','python3',__file__,'echo'])
 lan_echo=sp.Popen(['ip','netns','exec','client','python3',__file__,'echo','10.66.0.2','53,80,7890'])
 tail_echo=sp.Popen(['ip','netns','exec','tailclient','python3',__file__,'echo','100.99.0.2','80','100.99.0.1'])
 upstream=sp.Popen(['python3',__file__,'upstream'])
+verify_host = sp.Popen(['python3', __file__, 'verify-host'])
 router_echo=sp.Popen(['python3',__file__,'echo','10.66.0.1','18082'])
 time.sleep(.3)
 # A neighbouring Tailscale rule must survive TUN setup, reconfiguration and stop.
@@ -236,6 +270,25 @@ def check_dns_capture():
     time.sleep(3.2)
     check('CNAME TTL limits capture before A expires',ai,9443,expected='echo')
     select('DIRECT')
+
+    def tls_probe(sni, expected):
+        got = ns('client', 'python3', __file__, 'tls-probe', ai, sni).strip()
+        assert got == expected, (sni, expected, got)
+
+    resolve('ai.test', ai)             # TTL 10, GoogleAI -> DIRECT
+    tls_probe('ordinary.test', 'echo') # one live name, no sniff
+    resolve('ordinary.test', ai)       # CNAME TTL 3, MATCH -> REJECT
+    tls_probe('ai.test', 'echo')
+    tls_probe('ordinary.test', 'blocked')
+    time.sleep(3.2)
+    tls_probe('ordinary.test', 'echo') # only ai.test remains
+    print('PASS shared IP selects by TLS SNI only while DNS answers overlap', flush=True)
+    resolve('vertex.test', ai)
+    resolve('ordinary.test', ai)
+    select('verify-host')
+    tls_probe('vertex.test', 'echo')
+    select('DIRECT')
+    print('PASS proxy receives the sniffed hostname in CONNECT', flush=True)
 
 def check_tailnet():
     for udp in [False,True]:
@@ -364,7 +417,7 @@ try:
     check('removed package leaves no tailnet forwarding allow','10.66.0.2',7890,namespace='tailclient')
     print('PASS package removal deletes only owned UCI permissions',flush=True)
 finally:
-    for process in [lan_echo,tail_echo,router_echo,upstream]:process.terminate();process.wait()
+    for process in [lan_echo,tail_echo,router_echo,upstream,verify_host]:process.terminate();process.wait()
     if flow and flow.poll() is None:flow.terminate();flow.wait()
     if core and core.poll() is None:core.terminate();core.wait(timeout=15)
     echo.terminate();echo.wait()

@@ -1,0 +1,543 @@
+diff --git a/component/resolver/enhancer.go b/component/resolver/enhancer.go
+index f00a13b..0482fa6 100644
+--- a/component/resolver/enhancer.go
++++ b/component/resolver/enhancer.go
+@@ -70,6 +70,21 @@ func FindHostByIP(ip netip.Addr) (string, bool) {
+ 	return "", false
+ }
+ 
++// LookupHostByIP also reports whether different live DNS answers share ip.
++func LookupHostByIP(ip netip.Addr) (host string, collision bool) {
++	mapper := DefaultHostMapper
++	if mapper == nil {
++		return "", false
++	}
++	if m, ok := mapper.(interface {
++		LookupHostByIP(netip.Addr) (string, bool)
++	}); ok {
++		return m.LookupHostByIP(ip)
++	}
++	host, _ = mapper.FindHostByIP(ip)
++	return host, false
++}
++
+ func FlushFakeIP() error {
+ 	if mapper := DefaultHostMapper; mapper != nil {
+ 		return mapper.FlushFakeIP()
+diff --git a/component/sniffer/dispatcher.go b/component/sniffer/dispatcher.go
+index 3f5180e..4fa24f6 100644
+--- a/component/sniffer/dispatcher.go
++++ b/component/sniffer/dispatcher.go
+@@ -64,7 +64,7 @@ func (sd *Dispatcher) shouldOverride(metadata *C.Metadata) bool {
+ 	if metadata.Host == "" && sd.parsePureIp {
+ 		return true
+ 	}
+-	if metadata.DNSMode == C.DNSMapping && sd.forceDnsMapping {
++	if metadata.DNSMode == C.DNSMapping && (sd.forceDnsMapping || metadata.DNSCollision) {
+ 		return true
+ 	}
+ 	return sd.forceSniff(metadata)
+@@ -134,7 +134,8 @@ func (sd *Dispatcher) TCPSniff(conn *N.BufferedConn, metadata *C.Metadata) bool
+ 		if !inWhitelist {
+ 			return false
+ 		}
+-		forceSniffer := sd.forceSniff(metadata)
++		// Failures for one name do not describe the other names on a shared IP.
++		forceSniffer := metadata.DNSCollision || sd.forceSniff(metadata)
+ 
+ 		dst := metadata.AddrPort()
+ 		if !forceSniffer {
+@@ -309,14 +310,15 @@ func (sd *Dispatcher) cacheSniffFailed(metadata *C.Metadata) {
+ }
+ 
+ type Config struct {
+-	Enable          bool
+-	Sniffers        map[sniffer.Type]SnifferConfig
+-	ForceDomain     []C.DomainMatcher
+-	SkipSrcAddress  []C.IpMatcher
+-	SkipDstAddress  []C.IpMatcher
+-	SkipDomain      []C.DomainMatcher
+-	ForceDnsMapping bool
+-	ParsePureIp     bool
++	Enable            bool
++	Sniffers          map[sniffer.Type]SnifferConfig
++	ForceDomain       []C.DomainMatcher
++	SkipSrcAddress    []C.IpMatcher
++	SkipDstAddress    []C.IpMatcher
++	SkipDomain        []C.DomainMatcher
++	SniffDNSCollision bool
++	ForceDnsMapping   bool
++	ParsePureIp       bool
+ }
+ 
+ func NewDispatcher(snifferConfig *Config) (*Dispatcher, error) {
+diff --git a/config/config.go b/config/config.go
+index fae18fd..59d1bda 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -385,16 +385,17 @@ type RawGeoXUrl struct {
+ }
+ 
+ type RawSniffer struct {
+-	Enable          bool     `yaml:"enable" json:"enable"`
+-	OverrideDest    bool     `yaml:"override-destination" json:"override-destination"`
+-	Sniffing        []string `yaml:"sniffing" json:"sniffing"`
+-	ForceDomain     []string `yaml:"force-domain" json:"force-domain"`
+-	SkipSrcAddress  []string `yaml:"skip-src-address" json:"skip-src-address"`
+-	SkipDstAddress  []string `yaml:"skip-dst-address" json:"skip-dst-address"`
+-	SkipDomain      []string `yaml:"skip-domain" json:"skip-domain"`
+-	Ports           []string `yaml:"port-whitelist" json:"port-whitelist"`
+-	ForceDnsMapping bool     `yaml:"force-dns-mapping" json:"force-dns-mapping"`
+-	ParsePureIp     bool     `yaml:"parse-pure-ip" json:"parse-pure-ip"`
++	Enable            bool     `yaml:"enable" json:"enable"`
++	OverrideDest      bool     `yaml:"override-destination" json:"override-destination"`
++	Sniffing          []string `yaml:"sniffing" json:"sniffing"`
++	ForceDomain       []string `yaml:"force-domain" json:"force-domain"`
++	SkipSrcAddress    []string `yaml:"skip-src-address" json:"skip-src-address"`
++	SkipDstAddress    []string `yaml:"skip-dst-address" json:"skip-dst-address"`
++	SkipDomain        []string `yaml:"skip-domain" json:"skip-domain"`
++	Ports             []string `yaml:"port-whitelist" json:"port-whitelist"`
++	SniffDNSCollision bool     `yaml:"sniff-dns-collision" json:"sniff-dns-collision"`
++	ForceDnsMapping   bool     `yaml:"force-dns-mapping" json:"force-dns-mapping"`
++	ParsePureIp       bool     `yaml:"parse-pure-ip" json:"parse-pure-ip"`
+ 
+ 	Sniff map[string]RawSniffingConfig `yaml:"sniff" json:"sniff"`
+ }
+@@ -1829,9 +1830,10 @@ func parseTuicServer(rawTuic RawTuicServer, general *General) error {
+ 
+ func parseSniffer(snifferRaw RawSniffer, ruleProviders map[string]P.RuleProvider) (*sniffer.Config, error) {
+ 	snifferConfig := &sniffer.Config{
+-		Enable:          snifferRaw.Enable,
+-		ForceDnsMapping: snifferRaw.ForceDnsMapping,
+-		ParsePureIp:     snifferRaw.ParsePureIp,
++		Enable:            snifferRaw.Enable,
++		SniffDNSCollision: snifferRaw.SniffDNSCollision,
++		ForceDnsMapping:   snifferRaw.ForceDnsMapping,
++		ParsePureIp:       snifferRaw.ParsePureIp,
+ 	}
+ 	loadSniffer := make(map[snifferTypes.Type]sniffer.SnifferConfig)
+ 
+diff --git a/constant/metadata.go b/constant/metadata.go
+index 7c9751b..01d35c6 100644
+--- a/constant/metadata.go
++++ b/constant/metadata.go
+@@ -204,6 +204,7 @@ type Metadata struct {
+ 	InUser         string     `json:"inboundUser"`
+ 	RematchName    string     `json:"rematchName"`
+ 	Host           string     `json:"host"`
++	DNSCollision   bool       `json:"-"`
+ 	DNSMode        DNSMode    `json:"dnsMode"`
+ 	Uid            uint32     `json:"uid"`
+ 	Process        string     `json:"process"`
+diff --git a/dns/collision.go b/dns/collision.go
+new file mode 100644
+index 0000000..e51d1a4
+--- /dev/null
++++ b/dns/collision.go
+@@ -0,0 +1,61 @@
++package dns
++
++import (
++	"net/netip"
++	"time"
++
++	"github.com/metacubex/mihomo/common/lru"
++)
++
++// Keep the latest answer for the usual last-answer fallback. To detect
++// overlap, only the longest-lived name and the next-longest deadline from
++// a different name matter, even if hundreds of names share this address.
++type dnsNames struct {
++	last, longest                       string
++	lastUntil, longestUntil, otherUntil int64
++}
++
++func (n dnsNames) observe(host string, until int64) dnsNames {
++	n.last, n.lastUntil = host, until
++	if host == n.longest {
++		n.longestUntil = max(n.longestUntil, until)
++	} else if until >= n.longestUntil {
++		n.otherUntil = n.longestUntil
++		n.longest, n.longestUntil = host, until
++	} else {
++		n.otherUntil = max(n.otherUntil, until)
++	}
++	return n
++}
++
++func (n dnsNames) lookup(now int64) (host string, collision bool) {
++	if now >= n.longestUntil {
++		return "", false
++	}
++	host = n.longest
++	if now < n.lastUntil {
++		host = n.last
++	}
++	return host, now < n.otherUntil
++}
++
++type dnsNameCache struct {
++	*lru.LruCache[netip.Addr, dnsNames]
++}
++
++func newDNSNameCache() *dnsNameCache {
++	return &dnsNameCache{lru.New(lru.WithSize[netip.Addr, dnsNames](4096))}
++}
++
++func (c *dnsNameCache) record(host string, ttls map[netip.Addr]uint32) {
++	now := time.Now()
++	for ip, ttl := range ttls {
++		if ttl == 0 {
++			continue
++		}
++		until := now.Add(time.Duration(ttl) * time.Second).UnixNano()
++		c.Compute(ip, func(names dnsNames, _ bool) (dnsNames, bool) {
++			return names.observe(host, until), false
++		})
++	}
++}
+diff --git a/dns/collision_test.go b/dns/collision_test.go
+new file mode 100644
+index 0000000..f17fc40
+--- /dev/null
++++ b/dns/collision_test.go
+@@ -0,0 +1,23 @@
++package dns
++
++import "testing"
++
++func TestDNSNames(t *testing.T) {
++	var names dnsNames
++	check := func(at int64, want string, collision bool) {
++		t.Helper()
++		host, shared := names.lookup(at)
++		if host != want || shared != collision {
++			t.Fatalf("at %d got (%q, %t), want (%q, %t)", at, host, shared, want, collision)
++		}
++	}
++	names = names.observe("a", 20).observe("a", 10)
++	check(12, "a", false) // A previous reply is still valid.
++	names = names.observe("b", 15).observe("c", 8)
++	check(5, "c", true)
++	check(16, "a", false)
++	names = names.observe("b", 30).observe("b", 9)
++	check(12, "b", true)
++	check(20, "b", false)
++	check(30, "", false)
++}
+diff --git a/dns/enhancer.go b/dns/enhancer.go
+index 9cf3e19..c644a9f 100644
+--- a/dns/enhancer.go
++++ b/dns/enhancer.go
+@@ -2,7 +2,9 @@ package dns
+ 
+ import (
+ 	"errors"
++	"math"
+ 	"net/netip"
++	"time"
+ 
+ 	"github.com/metacubex/mihomo/common/lru"
+ 	"github.com/metacubex/mihomo/component/fakeip"
+@@ -16,6 +18,7 @@ type ResolverEnhancer struct {
+ 	fakeIPPool6   *fakeip.Pool
+ 	fakeIPSkipper *fakeip.Skipper
+ 	fakeIPTTL     int
++	names         *dnsNameCache
+ 	mapping       *lru.LruCache[netip.Addr, string]
+ 	useHosts      bool
+ }
+@@ -88,29 +91,42 @@ func (h *ResolverEnhancer) IsFakeBroadcastIP(ip netip.Addr) bool {
+ 	return false
+ }
+ 
+-func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
++func (h *ResolverEnhancer) LookupHostByIP(ip netip.Addr) (host string, collision bool) {
++	if h.names != nil {
++		names, _ := h.names.Get(ip)
++		return names.lookup(time.Now().UnixNano())
++	}
+ 	if pool := h.fakeIPPool; pool != nil {
+ 		if host, existed := pool.LookBack(ip); existed {
+-			return host, true
++			return host, false
+ 		}
+ 	}
+ 
+ 	if pool6 := h.fakeIPPool6; pool6 != nil {
+ 		if host, existed := pool6.LookBack(ip); existed {
+-			return host, true
++			return host, false
+ 		}
+ 	}
+ 
+ 	if mapping := h.mapping; mapping != nil {
+ 		if host, existed := h.mapping.Get(ip); existed {
+-			return host, true
++			return host, false
+ 		}
+ 	}
+ 
+ 	return "", false
+ }
+ 
++func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
++	host, _ := h.LookupHostByIP(ip)
++	return host, host != ""
++}
++
+ func (h *ResolverEnhancer) InsertHostByIP(ip netip.Addr, host string) {
++	if h.names != nil {
++		h.names.Set(ip, dnsNames{}.observe(host, math.MaxInt64))
++		return
++	}
+ 	if mapping := h.mapping; mapping != nil {
+ 		h.mapping.Set(ip, host)
+ 	}
+@@ -135,6 +151,9 @@ func (h *ResolverEnhancer) FlushFakeIP() error {
+ }
+ 
+ func (h *ResolverEnhancer) PatchFrom(o *ResolverEnhancer) {
++	if h.names != nil && o.names != nil {
++		h.names = o.names
++	}
+ 	if h.mapping != nil && o.mapping != nil {
+ 		o.mapping.CloneTo(h.mapping)
+ 	}
+@@ -159,13 +178,14 @@ func (h *ResolverEnhancer) StoreFakePoolState() {
+ }
+ 
+ type EnhancerConfig struct {
+-	IPv6          bool
+-	EnhancedMode  C.DNSMode
+-	FakeIPPool    *fakeip.Pool
+-	FakeIPPool6   *fakeip.Pool
+-	FakeIPSkipper *fakeip.Skipper
+-	FakeIPTTL     int
+-	UseHosts      bool
++	SniffDNSCollision bool
++	IPv6              bool
++	EnhancedMode      C.DNSMode
++	FakeIPPool        *fakeip.Pool
++	FakeIPPool6       *fakeip.Pool
++	FakeIPSkipper     *fakeip.Skipper
++	FakeIPTTL         int
++	UseHosts          bool
+ }
+ 
+ func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
+@@ -185,7 +205,11 @@ func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
+ 		if e.fakeIPTTL < 1 {
+ 			e.fakeIPTTL = 1
+ 		}
+-		e.mapping = lru.New(lru.WithSize[netip.Addr, string](4096))
++		if cfg.SniffDNSCollision && cfg.EnhancedMode == C.DNSMapping {
++			e.names = newDNSNameCache()
++		} else {
++			e.mapping = lru.New(lru.WithSize[netip.Addr, string](4096))
++		}
+ 	}
+ 
+ 	return e
+diff --git a/dns/middleware.go b/dns/middleware.go
+index fa6cb68..45738bb 100644
+--- a/dns/middleware.go
++++ b/dns/middleware.go
+@@ -241,7 +241,7 @@ func newHandler(resolver resolver.Resolver, mapper *ResolverEnhancer) handler {
+ 		middlewares = append(middlewares, withFakeIP(mapper.fakeIPSkipper, mapper.fakeIPPool, mapper.fakeIPPool6, mapper.fakeIPTTL))
+ 	}
+ 
+-	if mapper.mode != C.DNSNormal {
++	if mapper.mapping != nil {
+ 		middlewares = append(middlewares, withMapping(mapper.mapping))
+ 	}
+ 
+diff --git a/dns/service.go b/dns/service.go
+index aa78367..ef6a19d 100644
+--- a/dns/service.go
++++ b/dns/service.go
+@@ -3,6 +3,7 @@ package dns
+ import (
+ 	"context"
+ 	"errors"
++	"maps"
+ 	"net/netip"
+ 	"strings"
+ 
+@@ -12,6 +13,7 @@ import (
+ )
+ 
+ type Service struct {
++	names        *dnsNameCache
+ 	handler      handler
+ 	OnIPv4Answer func(host string, ttls map[netip.Addr]uint32) error
+ }
+@@ -22,19 +24,15 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 		return nil, errors.New("at least one question is required")
+ 	}
+ 
+-	r, err := s.handler(icontext.NewDNSContext(ctx), msg)
++	query := icontext.NewDNSContext(ctx)
++	r, err := s.handler(query, msg)
+ 	if err != nil {
+ 		return r, err
+ 	}
+ 
+-	if s.OnIPv4Answer != nil && r != nil && r.Rcode == D.RcodeSuccess {
+-		q := msg.Question[0]
+-		if q.Qtype == D.TypeA && q.Qclass == D.ClassINET {
+-			if ttls := answerTTLs(q.Name, r.Answer); len(ttls) != 0 {
+-				if err := s.OnIPv4Answer(strings.TrimSuffix(strings.ToLower(q.Name), "."), ttls); err != nil {
+-					return nil, err
+-				}
+-			}
++	if (s.OnIPv4Answer != nil || s.names != nil) && r != nil && r.Rcode == D.RcodeSuccess {
++		if err := s.publishAnswer(msg.Question[0], r.Answer, query.Type() == icontext.DNSTypeHost); err != nil {
++			return nil, err
+ 		}
+ 	}
+ 
+@@ -52,8 +50,41 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 	return r, nil
+ }
+ 
++func (s *Service) publishAnswer(q D.Question, answers []D.RR, fromHosts bool) error {
++	if q.Qclass != D.ClassINET || (q.Qtype != D.TypeA && (q.Qtype != D.TypeAAAA || s.names == nil)) {
++		return nil
++	}
++	includeLocal := fromHosts && s.names != nil
++	ttls := answerTTLs(q.Name, q.Qtype, answers, includeLocal)
++	if len(ttls) == 0 {
++		return nil
++	}
++	host := strings.TrimSuffix(strings.ToLower(q.Name), ".")
++	if q.Qtype == D.TypeA && s.OnIPv4Answer != nil {
++		routable := ttls
++		if includeLocal {
++			for ip := range ttls {
++				if !ip.IsGlobalUnicast() {
++					routable = maps.Clone(ttls)
++					maps.DeleteFunc(routable, func(ip netip.Addr, _ uint32) bool { return !ip.IsGlobalUnicast() })
++					break
++				}
++			}
++		}
++		if len(routable) != 0 {
++			if err := s.OnIPv4Answer(host, routable); err != nil {
++				return err
++			}
++		}
++	}
++	if s.names != nil {
++		s.names.record(host, ttls)
++	}
++	return nil
++}
++
+ // Follow only the queried name's alias chain and honor its shortest TTL.
+-func answerTTLs(name string, answers []D.RR) map[netip.Addr]uint32 {
++func answerTTLs(name string, qtype uint16, answers []D.RR, includeLocal bool) map[netip.Addr]uint32 {
+ 	limit := ^uint32(0)
+ 	var aliases map[string]*D.CNAME
+ 	for _, rr := range answers {
+@@ -78,19 +109,28 @@ func answerTTLs(name string, answers []D.RR) map[netip.Addr]uint32 {
+ 
+ 	var ttls map[netip.Addr]uint32
+ 	for _, rr := range answers {
+-		a, ok := rr.(*D.A)
+-		if !ok || a.Hdr.Class != D.ClassINET || !strings.EqualFold(a.Hdr.Name, name) {
++		hdr := rr.Header()
++		if hdr.Rrtype != qtype || hdr.Class != D.ClassINET || !strings.EqualFold(hdr.Name, name) {
++			continue
++		}
++		var addr []byte
++		switch a := rr.(type) {
++		case *D.A:
++			addr = a.A
++		case *D.AAAA:
++			addr = a.AAAA
++		default:
+ 			continue
+ 		}
+-		ip, ok := netip.AddrFromSlice(a.A)
++		ip, ok := netip.AddrFromSlice(addr)
+ 		ip = ip.Unmap()
+-		if !ok || !ip.Is4() || !ip.IsGlobalUnicast() {
++		if !ok || (qtype == D.TypeA && !ip.Is4()) || (!includeLocal && !ip.IsGlobalUnicast()) {
+ 			continue
+ 		}
+ 		if ttls == nil {
+ 			ttls = make(map[netip.Addr]uint32)
+ 		}
+-		ttl := min(a.Hdr.Ttl, limit)
++		ttl := min(hdr.Ttl, limit)
+ 		if old, exists := ttls[ip]; !exists || ttl < old {
+ 			ttls[ip] = ttl
+ 		}
+@@ -101,5 +141,5 @@ func answerTTLs(name string, answers []D.RR) map[netip.Addr]uint32 {
+ var _ resolver.Service = (*Service)(nil)
+ 
+ func NewService(resolver resolver.Resolver, mapper *ResolverEnhancer) *Service {
+-	return &Service{handler: newHandler(resolver, mapper)}
++	return &Service{handler: newHandler(resolver, mapper), names: mapper.names}
+ }
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 5b44328..5a01438 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -110,7 +110,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
+ 	updateSniffer(cfg.Sniffer)
+ 	updateHosts(cfg.Hosts)
+ 	updateGeneral(cfg.General, true)
+-	if err := updateDNS(cfg.DNS, cfg.General.IPv6); err != nil {
++	if err := updateDNS(cfg.DNS, cfg.General.IPv6, cfg.Sniffer.Enable && cfg.Sniffer.SniffDNSCollision); err != nil {
+ 		if cfg.General.Tun.CapturePolicy != nil {
+ 			Shutdown()
+ 			log.Fatalln("[Native] DNS startup failed: %v", err)
+@@ -256,7 +256,7 @@ func updateNTP(c *config.NTP) {
+ 	}
+ }
+ 
+-func updateDNS(c *config.DNS, generalIPv6 bool) error {
++func updateDNS(c *config.DNS, generalIPv6, sniffDNSCollision bool) error {
+ 	if !c.Enable {
+ 		resolver.DefaultResolver = nil
+ 		resolver.DefaultHostMapper = nil
+@@ -285,13 +285,14 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+ 		CacheMaxSize:         c.CacheMaxSize,
+ 	})
+ 	m := dns.NewEnhancer(dns.EnhancerConfig{
+-		IPv6:          ipv6,
+-		EnhancedMode:  c.EnhancedMode,
+-		FakeIPPool:    c.FakeIPPool,
+-		FakeIPPool6:   c.FakeIPPool6,
+-		FakeIPSkipper: c.FakeIPSkipper,
+-		FakeIPTTL:     c.FakeIPTTL,
+-		UseHosts:      c.UseHosts,
++		IPv6:              ipv6,
++		EnhancedMode:      c.EnhancedMode,
++		SniffDNSCollision: sniffDNSCollision,
++		FakeIPPool:        c.FakeIPPool,
++		FakeIPPool6:       c.FakeIPPool6,
++		FakeIPSkipper:     c.FakeIPSkipper,
++		FakeIPTTL:         c.FakeIPTTL,
++		UseHosts:          c.UseHosts,
+ 	})
+ 
+ 	// reuse cache of old host mapper
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index b87b7b2..5cc1cb7 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -292,8 +292,9 @@ func needLookupIP(metadata *C.Metadata) bool {
+ func preHandleMetadata(metadata *C.Metadata) error {
+ 	// preprocess enhanced-mode metadata
+ 	if needLookupIP(metadata) {
+-		host, exist := resolver.FindHostByIP(metadata.DstIP)
+-		if exist {
++		host, collision := resolver.LookupHostByIP(metadata.DstIP)
++		if host != "" {
++			metadata.DNSCollision = collision
+ 			metadata.Host = host
+ 			metadata.DNSMode = C.DNSMapping
+ 			if resolver.IsFakeIP(metadata.DstIP) {

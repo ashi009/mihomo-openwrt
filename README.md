@@ -51,6 +51,12 @@ APK 安装固定的 `tailscale0`、`mihomo0` 防火墙区域和各自的 LAN 转
 新连接先按 `ports` 捕获，下一次 DNS 应答会重新分类。
 `router.jsonnet` 对只有 `cn-ip` 的旧配置沿用 fake-IP。
 
+原生模板启用 `sniffer.sniff-dns-collision`。对已接管的 TCP 443，两个不同域名的
+DNS 应答在同一真实 IP 上同时有效时，Mihomo 才读取 TLS ClientHello，用可见的
+SNI 匹配规则并作为代理拨号目标。只剩一个有效域名时直接使用该域名。没有可用
+SNI 时沿用 DNS 映射。反查缓存仍为 4096 项。手写配置要获得同样的行为，还需
+关闭 `force-dns-mapping` 和 `parse-pure-ip`，TLS 设置 `override-destination: true`。
+
 新路由器可在本机用 OAuth 换取一次性、非临时节点的 auth key。
 OAuth 客户端需要 `auth_keys` 权限及相应的 tags，见
 [Tailscale OAuth 文档](https://tailscale.com/docs/features/oauth-clients)。
