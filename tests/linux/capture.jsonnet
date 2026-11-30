@@ -1,5 +1,9 @@
 local capture = import 'capture.libsonnet';
 capture() + {
+  tun+: { 'capture-policy'+: {
+    'udp-reject-outside-dns-bypass': [8080],
+    'udp-bypass-destinations': [{prefix: '198.51.100.4/32', port: 8080}],
+  } },
   'external-controller': '0.0.0.0:19090',
   'mixed-port': 7890,
   'allow-lan': true,

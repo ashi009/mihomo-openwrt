@@ -31,7 +31,7 @@ func checkPersistentTun(fd int, name string) error {
 
 func guardChain(name string) bool {
 	switch name {
-	case "capture_guard", "capture_select", "capture_ports", "capture_dns":
+	case "capture_guard", "capture_select", "capture_ports", "capture_dns", "capture_udp_reject":
 		return true
 	}
 	return false

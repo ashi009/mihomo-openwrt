@@ -108,7 +108,7 @@ if len(sys.argv)>1 and sys.argv[1]=='connect':
     except OSError:print('blocked')
     sys.exit()
 
-if len(sys.argv)>1 and sys.argv[1] in ['probe','flow']:
+if len(sys.argv)>1 and sys.argv[1] in ['probe','flow','probe-refusal']:
     _,_,host,port,udp,source=sys.argv
     s=socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET,socket.SOCK_DGRAM if udp=='1' else socket.SOCK_STREAM)
     s.settimeout(.6)
@@ -119,6 +119,7 @@ if len(sys.argv)>1 and sys.argv[1] in ['probe','flow']:
             if udp!='1':s.connect((host,int(port)))
             s.sendall(b'capture-probe')
             print('echo' if s.recv(64)==b'capture-probe' else 'blocked',flush=True)
+        except ConnectionRefusedError:print('refused' if sys.argv[1]=='probe-refusal' else 'blocked',flush=True)
         except OSError:print('blocked',flush=True)
     if sys.argv[1]=='flow':
         for _ in sys.stdin:probe()
@@ -140,7 +141,7 @@ if len(sys.argv)>1 and sys.argv[1]=='dns':
 def ip(*args):return run('ip',*args)
 def ns(name,*args):return run('ip','netns','exec',name,*args)
 def check(label,host,port,udp=False,expected='blocked',source='-',namespace='client'):
-    args=['python3',__file__,'probe',host,str(port),'1' if udp else '0',source]
+    args=['python3',__file__,'probe-refusal' if expected=='refused' else 'probe',host,str(port),'1' if udp else '0',source]
     got=(ns(namespace,*args) if namespace else run(*args)).strip()
     assert got==expected,(label,host,port,udp,got,expected)
     print('PASS',label,host,port,'udp' if udp else 'tcp',flush=True)
@@ -255,6 +256,11 @@ def check_dns_capture():
     resolve('download.test',download)
     resolve('cn-ip.test','198.51.100.3')
     check('CN IP overrides learned capture','198.51.100.3',80,expected='echo')
+    check('CN IP alone cannot exempt rejected UDP','198.51.100.3',8080,True,'refused')
+    check('DNS bypass exempts rejected UDP',download,8080,True,'echo')
+    check('destination exception precedes UDP rejection','198.51.100.4',8080,True,'echo')
+    check('destination exception is port scoped','198.51.100.4',80,True)
+    check('destination exception is UDP only','198.51.100.4',8080)
     check('CN domain bypasses MATCH REJECT',download,80,expected='echo')
     check('GoogleAI DIRECT forwards real IP',ai,9443,expected='echo')
     select('REJECT')
@@ -399,6 +405,7 @@ try:
 
     def check_guard(stage):
         assert iface.read_text() == device_index
+        check('UDP rejection during '+stage,'198.51.100.3',8080,True,'refused')
         assert dest in run('nft','list','set','inet','mihomo','dns4_capture')
         for udp in [False, True]:
             check(stage, dest, 9443, udp)
