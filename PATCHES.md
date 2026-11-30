@@ -1,36 +1,39 @@
-# Native build
+# Native patch series
 
-The native build applies the portable Mihomo series first, then the router patches.
+The native build applies 14 patches across three source trees. The entries below follow [source preparation order](scripts/prepare-native.sh). Numbering restarts in each directory. [Upstream pins](upstream.json)
 
-[Portable Mihomo patches](patches/mihomo-portable/) target
-[MetaCubeX/mihomo Alpha at 5807ee08](https://github.com/MetaCubeX/mihomo/commit/5807ee08fd27a35b73eb38957953fd83ed75abcd).
-Apply them in order to the stock tree with `git am`. The first extracts
-address TTLs from DNS replies. The second adds `sniffer.sniff-dns-collision`
-(default off). Enable it with redir-host DNS and `force-dns-mapping: false`
-to sniff overlapping mappings selectively. Mihomo must see the DNS
-replies and receive the connection. Sniffer protocol and port filters
-and the destination override still apply.
+## Mihomo
 
-[Native Mihomo patch 0005](patches/mihomo/0005-dns-publish-real-ip-capture-decisions.patch)
-uses the first portable patch to publish IPv4 decisions before replying
-to DNS clients. It requires the [native capture policy](patches/mihomo/),
-[sing-tun patches](patches/sing-tun/) and the router's
-[nftables implementation](native/sing-tun/). The publisher also works
-without the sniffer patch.
+The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://github.com/MetaCubeX/mihomo/commit/5807ee08fd27a35b73eb38957953fd83ed75abcd) with `git am` in the order shown. The native build applies both to [vernesong/mihomo at 96feb2a1](https://github.com/vernesong/mihomo/commit/96feb2a175eb65b05ae2a60d222a279f90990695), followed by the five router patches.
 
-The OpenWrt package creates a persistent `mihomo0` before the service
-starts. Stopping Mihomo removes its live interceptors and policy routes.
-The forward guard continues applying the capture classifier to packets
-routed away from the TUN. Reload and respawn replace the chains atomically
-while retaining DNS set elements and their kernel expiration times.
-Uninstalling the package removes the guard and TUN. A router reboot
-clears this in-memory state.
+| Portable patch | Change |
+| --- | --- |
+| [0001 · DNS answer TTLs](patches/mihomo-portable/0001-observe-address-answer-ttls.patch) | Collect address answers with their effective TTLs, including CNAMEs. |
+| [0002 · redir-host collisions](patches/mihomo-portable/0002-sniff-overlapping-redir-host-mappings.patch) | Add opt-in `sniff-dns-collision` for connections with overlapping live DNS mappings. Use redir-host and `force-dns-mapping: false`. Protocol, port and destination-override settings still apply. |
 
-The remaining [Tailscale patches](patches/tailscale/) support the native build.
+| Router patch | Change |
+| --- | --- |
+| [0001 · Tailnet config](patches/mihomo/0001-config.patch) | Load native tailnet settings. |
+| [0002 · Tailnet lifecycle](patches/mihomo/0002-lifecycle.patch) | Apply and stop the embedded tailnet backend. |
+| [0003 · Capture policy](patches/mihomo/0003-capture-policy.patch) | Validate `tun.capture-policy` and pass it to sing-tun. |
+| [0004 · Service lifecycle](patches/mihomo/0004-service-lifecycle.patch) | Supervise native startup and service ownership. |
+| [0005 · DNS capture decisions](patches/mihomo/0005-dns-publish-real-ip-capture-decisions.patch) | Publish real IPv4 decisions to timed nftables sets before replying to LAN clients. Depends on portable 0001 and the native sing-tun code. Portable 0002 is optional. |
 
-- [Upstream pins](upstream.json)
-- [Source preparation](scripts/prepare-native.sh)
-- [Build](scripts/build-native.sh) and [Linux tests](tests/linux/run.sh)
-- [Jsonnet configuration](config/)
-- [Upstream update workflow](.github/workflows/upstream.yml)
-- [CI and binary size reports](.github/workflows/native.yml)
+The build then copies the [native service and tailnet implementation](native/component/) into Mihomo.
+
+## Tailscale v1.102.3
+
+1. [0001 · Packet injection](patches/tailscale/0001-native-injected-packets.patch) allows tstun packet injection without netstack.
+2. [0002 · Embedded DNS](patches/tailscale/0002-embedding-dns.patch) lets the host provide a DNS lookup function.
+3. [0003 · PeerAPI shutdown](patches/tailscale/0003-peerapi-shutdown.patch) skips PeerAPI cleanup when the client is omitted.
+
+## sing-tun v0.4.29
+
+1. [0001 · Scoped capture](patches/sing-tun/0001-capture-policy.patch) applies the capture policy to automatic routing.
+2. [0002 · Provider exclusions](patches/sing-tun/0002-capture-provider-exclusions.patch) checks provider-backed destination exclusions before restoring capture marks.
+3. [0003 · OpenWrt firewall ownership](patches/sing-tun/0003-package-firewall.patch) delegates fw4 zone permissions to the APK.
+4. [0004 · Persistent capture](patches/sing-tun/0004-persistent-capture.patch) retains the package-owned TUN and forward guard across service restarts. Chain replacement preserves DNS elements and their kernel expiry times. Uninstall removes the guard and TUN. A reboot clears the in-memory DNS state.
+
+After these four patches, the build copies the [native sing-tun source](native/sing-tun/). This is where `udp-bypass-destinations` and `udp-reject-outside-dns-bypass` are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go)
+
+[Jsonnet configuration](config/) · [Build](scripts/build-native.sh) · [Linux tests](tests/linux/run.sh) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)
