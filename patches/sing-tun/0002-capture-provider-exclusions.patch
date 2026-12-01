@@ -1,4 +1,6 @@
+From f3c461c784380982b9e3d57ced4c9fbfce78e671 Mon Sep 17 00:00:00 2001
 From: ashi009 <ashi009@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 10:10:05 +0800
 Subject: [PATCH] tun: apply provider exclusions through the capture policy
 
 Create provider-backed nftables sets before capture-policy rules reference
@@ -8,31 +10,35 @@ conntrack restoration use the same decision as TCP interception.
 Provider loading and set refresh remain upstream-owned. This patch adds
 no downloader or second copy of the CN-IP list.
 ---
+ redirect_nftables.go       | 6 +++---
+ redirect_nftables_rules.go | 2 +-
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
 diff --git a/redirect_nftables.go b/redirect_nftables.go
+index 9eba203..34742f9 100644
 --- a/redirect_nftables.go
 +++ b/redirect_nftables.go
-@@ -27,12 +27,12 @@
+@@ -27,12 +27,12 @@ func (r *autoRedirect) setupNFTables() error {
  		Family: nftables.TableFamilyINet,
  	})
  
+-	if err = r.setupCapturePolicy(nft, table); err != nil {
 +	err = r.nftablesCreateAddressSets(nft, table, false)
 +	if err != nil {
-+		return err
-+	}
-+
- 	if err = r.setupCapturePolicy(nft, table); err != nil {
--		return err
--	}
--
+ 		return err
+ 	}
+ 
 -	err = r.nftablesCreateAddressSets(nft, table, false)
 -	if err != nil {
++	if err = r.setupCapturePolicy(nft, table); err != nil {
  		return err
  	}
  
 diff --git a/redirect_nftables_rules.go b/redirect_nftables_rules.go
+index a5ee1a5..9ad72c9 100644
 --- a/redirect_nftables_rules.go
 +++ b/redirect_nftables_rules.go
-@@ -669,7 +669,7 @@
+@@ -669,7 +669,7 @@ func (r *autoRedirect) nftablesCreateExcludeRules(nft *nftables.Conn, table *nft
  		nftablesCreateExcludeDestinationIPSet(nft, table, chain, 2, "inet6_route_address_set", nftables.TableFamilyIPv6, true)
  	}
  

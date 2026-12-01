@@ -1,14 +1,20 @@
+From 5a560055fc3bf237c5ec7c0292d5eba9cc88daea Mon Sep 17 00:00:00 2001
 From: ashi009 <ashi009@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 23:33:19 +0800
 Subject: [PATCH] tun: defer fw4 permissions to APK-script-managed zones
 
 The APK scripts install fixed UCI zones and LAN forwarding permissions.
 When the capture policy selects this integration, omit the broad fw4
 accepts around the TUN. Retain cleanup of an old include on shutdown.
 ---
+ redirect_nftables_rules_openwrt.go | 3 +++
+ 1 file changed, 3 insertions(+)
+
 diff --git a/redirect_nftables_rules_openwrt.go b/redirect_nftables_rules_openwrt.go
+index 368cf6a..52b5925 100644
 --- a/redirect_nftables_rules_openwrt.go
 +++ b/redirect_nftables_rules_openwrt.go
-@@ -12,6 +12,9 @@
+@@ -12,6 +12,9 @@ import (
  )
  
  func (r *autoRedirect) configureOpenWRTFirewall4(nft *nftables.Conn, cleanup bool) error {
