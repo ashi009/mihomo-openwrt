@@ -1,0 +1,194 @@
+From 93917330991f5d5c9bfd73de0ed3da803919a06c Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 23:48:41 +0800
+Subject: [PATCH] dns: collect address answers with their effective TTLs
+
+Consumers of real DNS answers need the lifetime of the queried name,
+including any shorter CNAME in its chain. Observe successful A and
+AAAA replies at the shared DNS service and only walk an answer when
+a consumer is installed for its address family.
+---
+ dns/answer.go      | 69 ++++++++++++++++++++++++++++++++++++++++++++++
+ dns/answer_test.go | 37 +++++++++++++++++++++++++
+ dns/service.go     | 31 +++++++++++++++++++--
+ 3 files changed, 135 insertions(+), 2 deletions(-)
+ create mode 100644 dns/answer.go
+ create mode 100644 dns/answer_test.go
+
+diff --git a/dns/answer.go b/dns/answer.go
+new file mode 100644
+index 0000000..dd36b38
+--- /dev/null
++++ b/dns/answer.go
+@@ -0,0 +1,69 @@
++package dns
++
++import (
++	"net/netip"
++	"strings"
++
++	D "github.com/miekg/dns"
++)
++
++type answerObserver func(host string, ttls map[netip.Addr]uint32) error
++
++func answerTTLs(name string, qtype uint16, answers []D.RR, includeLocal bool) map[netip.Addr]uint32 {
++	limit := ^uint32(0)
++	var aliases map[string]*D.CNAME
++	for _, rr := range answers {
++		if c, ok := rr.(*D.CNAME); ok && c.Hdr.Class == D.ClassINET {
++			if aliases == nil {
++				aliases = make(map[string]*D.CNAME)
++			}
++			aliases[strings.ToLower(c.Hdr.Name)] = c
++		}
++	}
++	for hops := 0; len(aliases) > 0; hops++ {
++		c := aliases[strings.ToLower(name)]
++		if c == nil {
++			break
++		}
++		if hops >= len(aliases) {
++			return nil
++		}
++		if c.Hdr.Ttl < limit {
++			limit = c.Hdr.Ttl
++		}
++		name = c.Target
++	}
++
++	var ttls map[netip.Addr]uint32
++	for _, rr := range answers {
++		hdr := rr.Header()
++		if hdr.Rrtype != qtype || hdr.Class != D.ClassINET || !strings.EqualFold(hdr.Name, name) {
++			continue
++		}
++		var addr []byte
++		switch a := rr.(type) {
++		case *D.A:
++			addr = a.A
++		case *D.AAAA:
++			addr = a.AAAA
++		default:
++			continue
++		}
++		ip, ok := netip.AddrFromSlice(addr)
++		ip = ip.Unmap()
++		if !ok || (qtype == D.TypeA && !ip.Is4()) || (!includeLocal && !ip.IsGlobalUnicast()) {
++			continue
++		}
++		if ttls == nil {
++			ttls = make(map[netip.Addr]uint32)
++		}
++		ttl := hdr.Ttl
++		if limit < ttl {
++			ttl = limit
++		}
++		if old, exists := ttls[ip]; !exists || ttl < old {
++			ttls[ip] = ttl
++		}
++	}
++	return ttls
++}
+diff --git a/dns/answer_test.go b/dns/answer_test.go
+new file mode 100644
+index 0000000..09624b5
+--- /dev/null
++++ b/dns/answer_test.go
+@@ -0,0 +1,37 @@
++package dns
++
++import (
++	"net/netip"
++	"testing"
++
++	D "github.com/miekg/dns"
++)
++
++func TestAddressAnswerTTLs(t *testing.T) {
++	var answers []D.RR
++	for _, line := range []string{
++		"alias.test. 15 IN CNAME edge.test.",
++		"edge.test. 90 IN AAAA 2001:db8::1",
++		"edge.test. 8 IN A 192.0.2.1",
++		"other.test. 90 IN A 192.0.2.2",
++	} {
++		rr, err := D.NewRR(line)
++		if err != nil {
++			t.Fatal(err)
++		}
++		answers = append(answers, rr)
++	}
++	for _, tc := range []struct {
++		qtype uint16
++		ip    string
++		ttl   uint32
++	}{
++		{D.TypeA, "192.0.2.1", 8},
++		{D.TypeAAAA, "2001:db8::1", 15},
++	} {
++		got := answerTTLs("ALIAS.test.", tc.qtype, answers, false)
++		if len(got) != 1 || got[netip.MustParseAddr(tc.ip)] != tc.ttl {
++			t.Fatalf("type %d: got %v", tc.qtype, got)
++		}
++	}
++}
+diff --git a/dns/service.go b/dns/service.go
+index 12e1781..03837bf 100644
+--- a/dns/service.go
++++ b/dns/service.go
+@@ -4,4 +4,5 @@ import (
+ 	"context"
+ 	"errors"
++	"strings"
+ 
+ 	"github.com/metacubex/mihomo/component/resolver"
+@@ -11,5 +12,6 @@ import (
+ 
+ type Service struct {
+-	handler handler
++	handler        handler
++	onIPv4, onIPv6 answerObserver
+ }
+ 
+@@ -20,9 +22,22 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 	}
+ 
+-	r, err := s.handler(icontext.NewDNSContext(ctx), msg)
++	query := icontext.NewDNSContext(ctx)
++	r, err := s.handler(query, msg)
+ 	if err != nil {
+ 		return r, err
+ 	}
+ 
++	if (s.onIPv4 != nil || s.onIPv6 != nil) && r != nil && r.Rcode == D.RcodeSuccess {
++		q := msg.Question[0]
++		if observer := s.observer(q); observer != nil {
++			ttls := answerTTLs(q.Name, q.Qtype, r.Answer, query.Type() == icontext.DNSTypeHost)
++			if len(ttls) != 0 {
++				if err := observer(strings.TrimSuffix(strings.ToLower(q.Name), "."), ttls); err != nil {
++					return nil, err
++				}
++			}
++		}
++	}
++
+ 	// echo back EDNS0: if the client asked with an OPT, reply with our own OPT.
+ 	// OPT is a per-hop pseudo-record (RFC 6891), so we generate it here instead of
+@@ -39,4 +54,16 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ }
+ 
++func (s *Service) observer(q D.Question) answerObserver {
++	if q.Qclass == D.ClassINET {
++		switch q.Qtype {
++		case D.TypeA:
++			return s.onIPv4
++		case D.TypeAAAA:
++			return s.onIPv6
++		}
++	}
++	return nil
++}
++
+ var _ resolver.Service = (*Service)(nil)
+ 

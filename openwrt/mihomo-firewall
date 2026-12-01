@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+fragment=/usr/share/mihomo/tailnet-firewall.uci
+# The package reserves this name in its UCI zone. Keep the device across
+# procd stops and recreate it after a cold boot before opening the TUN.
+prepare_tun() {
+    [ "$(uci -q get firewall.mihomo_tun.device)" = mihomo0 ] || return 1
+    if [ ! -e /sys/class/net/mihomo0 ]; then
+        ip tuntap add dev mihomo0 mode tun || return 1
+    fi
+    flags=$(cat /sys/class/net/mihomo0/tun_flags) || return 1
+    [ "$((flags & 0x0803))" -eq "$((0x0801))" ] || {
+        echo 'mihomo0 must be a persistent TUN device' >&2
+        return 1
+    }
+}
+
+case "${1:-}" in
+    prepare-tun) prepare_tun; exit ;;
+    apply|remove) ;;
+    *) exit 2 ;;
+esac
+[ -z "$(uci changes firewall)" ] || {
+    echo 'Uncommitted UCI changes in firewall; refusing to commit them' >&2
+    exit 1
+}
+
+# Section names and values both come from the package fragment.
+for section in $(sed -n "s/^config [^ ]* '\([^']*\)'$/\1/p" "$fragment"); do
+    uci -q delete "firewall.$section" || :
+done
+if [ "$1" = apply ]; then
+    uci -m import firewall < "$fragment"
+fi
+uci commit firewall
+if [ -f /var/run/fw4.state ]; then
+    fw4 reload
+fi
+
+if [ "$1" = apply ]; then
+    prepare_tun
+else
+    # Removal ends package ownership. Service stop alone keeps the guard.
+    if nft list table inet mihomo >/dev/null 2>&1; then
+        nft delete table inet mihomo
+    fi
+    if [ -f /sys/class/net/mihomo0/tun_flags ]; then
+        ip tuntap del dev mihomo0 mode tun
+    fi
+fi

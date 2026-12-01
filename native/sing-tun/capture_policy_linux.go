@@ -43,8 +43,39 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 		return []expr.Any{&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(n)}}
 	}
 	policy := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_select"})
+	if p.PackageManagedTun(r.tunOptions.Name) {
+		// The same classifier decides which packets may leave by ordinary
+		// forwarding when the TUN route or its policy rule disappears.
+		guard := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_guard", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityMangle, Type: nftables.ChainTypeFilter})
+		add(guard, meta(expr.MetaKeyOIFNAME, nftablesIfname(r.tunOptions.Name), false), bypass)
+		r.captureExclusions(nft, table, guard)
+		add(guard, nil, &expr.Verdict{Kind: expr.VerdictDrop})
+	}
 	dns := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_dns", Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest - 1), Type: nftables.ChainTypeNAT})
-	for _, c := range []*nftables.Chain{policy, dns} {
+	scoped := []*nftables.Chain{policy, dns}
+	data := []*nftables.Chain{policy}
+	var reject *nftables.Chain
+	if len(p.UDPRejectOutsideDNSBypass) > 0 {
+		reject = nft.AddChain(&nftables.Chain{Table: table, Name: "capture_udp_reject", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityMangle - 1), Type: nftables.ChainTypeFilter})
+		add(reject, meta(expr.MetaKeyL4PROTO, []byte{unix.IPPROTO_UDP}, true), bypass)
+		scoped = append(scoped, reject)
+		data = append(data, reject)
+	}
+	for _, c := range scoped {
+		// Ingress ownership is independent of source prefixes: routed or
+		// overlapping LAN addresses arriving through an overlay are not LAN input.
+		if len(p.SourceInterfaces) > 0 {
+			var outsideLAN []expr.Any
+			for _, name := range p.SourceInterfaces {
+				outsideLAN = append(outsideLAN, meta(expr.MetaKeyIIFNAME, nftablesIfname(name), true)...)
+			}
+			add(c, outsideLAN, bypass)
+		}
+		// Forward sees the marks written by prerouting, including bypass-mark on
+		// ordinary captured UDP. Only ingress classification may trust that mark.
+		if c == reject {
+			continue
+		}
 		add(c, meta(expr.MetaKeyMARK, binaryutil.NativeEndian.PutUint32(p.BypassMark), false), bypass)
 		gids := p.BypassGIDs
 		if c == dns {
@@ -87,14 +118,24 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 			add(dns, matches, &expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(p.DNSPort)}, &expr.Redir{RegisterProtoMin: 1, Flags: unix.NF_NAT_RANGE_PROTO_SPECIFIED})
 		}
 	}
-	add(policy, meta(expr.MetaKeyNFPROTO, []byte{byte(nftables.TableFamilyIPv4)}, true), bypass)
+
 	var outsideSources []expr.Any
 	for _, prefix := range p.Sources {
 		outsideSources = append(outsideSources, prefixExpr(prefix, true, true)...)
 	}
-	add(policy, outsideSources, bypass)
-	for _, prefix := range r.tunOptions.Inet4RouteExcludeAddress {
-		add(policy, prefixExpr(prefix, false, false), bypass)
+	for _, c := range data {
+		add(c, meta(expr.MetaKeyNFPROTO, []byte{byte(nftables.TableFamilyIPv4)}, true), bypass)
+		add(c, outsideSources, bypass)
+		for _, prefix := range r.tunOptions.Inet4RouteExcludeAddress {
+			add(c, prefixExpr(prefix, false, false), bypass)
+		}
+		for _, dest := range p.UDPBypassDestinations {
+			matches := append(proto(unix.IPPROTO_UDP), prefixExpr(dest.Prefix, false, false)...)
+			if dest.Port != 0 {
+				matches = append(matches, port(dest.Port)...)
+			}
+			add(c, matches, bypass)
+		}
 	}
 	for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
 		add(policy, append(proto(protocol), port(53)...), bypass)
@@ -102,13 +143,45 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 	for _, n := range p.UDPBypass {
 		add(policy, append(proto(unix.IPPROTO_UDP), port(n)...), bypass)
 	}
+	// Reuse the provider-backed set, including live updates. This must run
+	// before UDP conntrack marks are restored, not only in the NAT chain.
+	// Fake addresses still need Mihomo even if a provider includes them.
+	if len(*r.routeExcludeAddressSet) > 0 {
+		var matches []expr.Any
+		if p.FakeIP.IsValid() {
+			matches = prefixExpr(p.FakeIP, false, true)
+		}
+		matches = append(matches, nftablesCreateDestinationIPSetExprs(3, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false)...)
+		add(policy, matches, bypass)
+	}
 	// Only TCP/UDP can reach the transport-port expression below.
 	transport := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_ports"})
 	for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
 		add(policy, proto(protocol), &expr.Verdict{Kind: expr.VerdictGoto, Chain: transport.Name})
 	}
 	add(policy, nil, bypass)
-	add(transport, prefixExpr(p.FakeIP, false, false), &expr.Verdict{Kind: expr.VerdictReturn})
+	if p.FakeIP.IsValid() {
+		add(transport, prefixExpr(p.FakeIP, false, false), &expr.Verdict{Kind: expr.VerdictReturn})
+	}
+	if p.DNSBypassDomainSet != "" {
+		for _, entry := range []struct {
+			name    string
+			verdict expr.VerdictKind
+		}{{dnsDirectSet, expr.VerdictAccept}, {dnsCaptureSet, expr.VerdictReturn}} {
+			set := captureDNSSet(table, entry.name)
+			if err := nft.AddSet(set, nil); err != nil {
+				return err
+			}
+			matches := nftablesCreateDestinationIPSetExprs(set.ID, set.Name, nftables.TableFamilyIPv4, false)
+			add(transport, matches, &expr.Verdict{Kind: entry.verdict})
+			if entry.name == dnsDirectSet && reject != nil {
+				for _, n := range p.UDPRejectOutsideDNSBypass {
+					outside := nftablesCreateDestinationIPSetExprs(set.ID, set.Name, nftables.TableFamilyIPv4, true)
+					add(reject, append(port(n), outside...), &expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 3}) // ICMPv4 port unreachable
+				}
+			}
+		}
+	}
 	for _, n := range p.Ports {
 		add(transport, port(n), &expr.Verdict{Kind: expr.VerdictReturn})
 	}

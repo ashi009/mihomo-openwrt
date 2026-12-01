@@ -32,6 +32,33 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 [透明代理策略](config/capture.libsonnet)、[Tailscale 配置](config/tailnet.libsonnet)
 组合。私有 Jsonnet 可以直接导入这些模块；端口例外、DNS 和路由参数均由它们生成。
 
+默认只指定 LAN 接口 `br-lan`。核心读取系统 hostname，并从该接口的实际 IPv4
+地址推导捕获范围和 Tailscale 广播路由；同一份 YAML 可用于不同路由器。
+接口不存在或没有可用 IPv4 地址时启动失败，不会扩大捕获范围。
+修改 hostname 或 LAN 地址后需重启服务，重新读取主机信息。
+
+APK 创建持久的 `mihomo0` TUN，Mihomo 打开该设备收发包。停服期间，转发防护继续拦截按现有策略应接管的流量，DNS 分流记录按原 TTL 过期。
+
+APK 安装固定的 `tailscale0`、`mihomo0` 防火墙区域和各自的 LAN 转发规则，保留 masquerade 和 MSS 调整。
+捕获和 DNS 重定向只处理 LAN 入站。Tailnet 可以访问路由器服务及 LAN 主机；
+直接转发限制到 LAN。卸载删除包拥有的区域。
+
+原生配置使用 `redir-host` 返回真实 IPv4。LAN 流量先应用已有的地址和 UDP 端口例外，
+`cn-ip` 命中即直连。DNS 应答命中 `tun.capture-policy.dns-bypass-domain-set`
+指定的域名规则集（默认 `cn-domain`）时，该 IP 在内核直连，优先于 Mihomo 的策略组。
+其余应答 IP 的 TCP/UDP 连接按任意目的端口进入 Mihomo，由现有规则选出口。
+
+内核只记录实际应答的 IPv4，按 DNS TTL 到期；CNAME 取整条链的最短 TTL。
+同一 IP 采用最近一次应答的分类。未观察到 DNS、记录过期或重建 TUN 后，
+新连接先按 `ports` 捕获，下一次 DNS 应答会重新分类。
+`router.jsonnet` 对只有 `cn-ip` 的旧配置沿用 fake-IP。
+
+原生模板启用 `sniffer.sniff-dns-collision`。对已接管的 TCP 443，两个不同域名的
+DNS 应答在同一真实 IP 上同时有效时，Mihomo 才读取 TLS ClientHello，用可见的
+SNI 匹配规则并作为代理拨号目标。只剩一个有效域名时直接使用该域名。没有可用
+SNI 时沿用 DNS 映射。反查缓存仍为 4096 项。手写配置要获得同样的行为，还需
+关闭 `force-dns-mapping` 和 `parse-pure-ip`，TLS 设置 `override-destination: true`。
+
 新路由器可在本机用 OAuth 换取一次性、非临时节点的 auth key。
 OAuth 客户端需要 `auth_keys` 权限及相应的 tags，见
 [Tailscale OAuth 文档](https://tailscale.com/docs/features/oauth-clients)。

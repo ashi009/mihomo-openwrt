@@ -1,0 +1,98 @@
+From a0ba68671fad4ee17637cbf76107204ad5e1ec21 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 23:48:41 +0800
+Subject: [PATCH] capture: publish real IPv4 decisions to timed nftables sets
+
+Use the capture policy domain provider to classify returned IPv4
+addresses. Install the kernel decision before sending the DNS reply
+and propagate publication errors. Keep local hosts answers available
+to other DNS observers.
+---
+ config/config.go         | 11 +++++++++++
+ dns/capture.go           | 30 ++++++++++++++++++++++++++++++
+ hub/executor/executor.go |  7 +++++++
+ 3 files changed, 48 insertions(+)
+ create mode 100644 dns/capture.go
+
+diff --git a/config/config.go b/config/config.go
+index 6ef0920..aa10056 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -153,4 +153,5 @@ type NTP struct {
+ // DNS config
+ type DNS struct {
++	CaptureBypass         P.RuleProvider
+ 	Enable                bool
+ 	PreferH3              bool
+@@ -747,4 +748,14 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 		return nil, err
+ 	}
++	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil && policy.DNSBypassDomainSet != "" {
++		provider := ruleProviders[policy.DNSBypassDomainSet]
++		if provider == nil || provider.Behavior() != P.Domain {
++			return nil, fmt.Errorf("dns-bypass-domain-set requires a domain rule provider: %s", policy.DNSBypassDomainSet)
++		}
++		if dnsCfg.EnhancedMode != C.DNSMapping {
++			return nil, fmt.Errorf("dns-bypass-domain-set requires redir-host DNS")
++		}
++		dnsCfg.CaptureBypass = provider
++	}
+ 	config.DNS = dnsCfg
+ 
+diff --git a/dns/capture.go b/dns/capture.go
+new file mode 100644
+index 0000000..05df8a5
+--- /dev/null
++++ b/dns/capture.go
+@@ -0,0 +1,30 @@
++package dns
++
++import (
++	"maps"
++	"net/netip"
++)
++
++// SetCaptureIPv4 publishes routable answers before recording or serving them.
++func (s *Service) SetCaptureIPv4(publish func(string, map[netip.Addr]uint32) error) {
++	next := s.onIPv4
++	s.onIPv4 = func(host string, ttls map[netip.Addr]uint32) error {
++		routable := ttls
++		for ip := range ttls {
++			if !ip.IsGlobalUnicast() {
++				routable = maps.Clone(ttls)
++				maps.DeleteFunc(routable, func(ip netip.Addr, _ uint32) bool { return !ip.IsGlobalUnicast() })
++				break
++			}
++		}
++		if len(routable) != 0 {
++			if err := publish(host, routable); err != nil {
++				return err
++			}
++		}
++		if next != nil {
++			return next(host, ttls)
++		}
++		return nil
++	}
++}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 0970ef4..14d378a 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -43,4 +43,5 @@ import (
+ 	"github.com/metacubex/mihomo/ntp/ntp"
+ 	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/sing-tun"
+ )
+ 
+@@ -302,4 +303,10 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+ 
+ 	s := dns.NewService(r, m)
++	if provider := c.CaptureBypass; provider != nil {
++		s.SetCaptureIPv4(func(host string, ttls map[netip.Addr]uint32) error {
++			direct := provider.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
++			return tun.UpdateCaptureDNS("mihomo", ttls, direct)
++		})
++	}
+ 
+ 	resolver.DefaultResolver = r

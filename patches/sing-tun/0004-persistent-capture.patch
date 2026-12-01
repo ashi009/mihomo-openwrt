@@ -1,0 +1,73 @@
+From 2bfc9d6d2638f8c14686aaf4bba663ba81948af2 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 05:55:33 +0800
+Subject: [PATCH] tun: retain the OpenWrt capture guard across service restarts
+
+Replace classifier chains in one netlink transaction. Keep the package TUN
+and live DNS hints available while the core is offline.
+---
+ redirect_linux.go    |  4 +++-
+ redirect_nftables.go | 11 +++++++++++
+ tun_linux.go         |  5 +++++
+ 3 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/redirect_linux.go b/redirect_linux.go
+index fc160ec..44a8022 100644
+--- a/redirect_linux.go
++++ b/redirect_linux.go
+@@ -134,7 +134,9 @@ func (r *autoRedirect) Start() error {
+ 	}
+ 	var err error
+ 	if r.useNFTables {
+-		r.cleanupNFTables()
++		if !r.tunOptions.CapturePolicy.PackageManagedTun(r.tunOptions.Name) {
++			r.cleanupNFTables()
++		}
+ 		err = r.setupNFTables()
+ 	} else {
+ 		r.cleanupIPTables()
+diff --git a/redirect_nftables.go b/redirect_nftables.go
+index 34742f9..b550542 100644
+--- a/redirect_nftables.go
++++ b/redirect_nftables.go
+@@ -27,6 +27,11 @@ func (r *autoRedirect) setupNFTables() error {
+ 		Family: nftables.TableFamilyINet,
+ 	})
+ 
++	if r.tunOptions.CapturePolicy.PackageManagedTun(r.tunOptions.Name) {
++		if err := clearCaptureChains(nft, table, true); err != nil {
++			return err
++		}
++	}
+ 	err = r.nftablesCreateAddressSets(nft, table, false)
+ 	if err != nil {
+ 		return err
+@@ -342,6 +347,12 @@ func (r *autoRedirect) cleanupNFTables() {
+ 	if r.networkListener != nil {
+ 		r.networkMonitor.UnregisterCallback(r.networkListener)
+ 	}
++	if r.tunOptions.CapturePolicy.PackageManagedTun(r.tunOptions.Name) {
++		if err := SuspendCapture(r.tableName); err != nil {
++			r.logger.Error("suspend capture: ", err)
++		}
++		return
++	}
+ 	nft, err := nftables.New()
+ 	if err != nil {
+ 		return
+diff --git a/tun_linux.go b/tun_linux.go
+index 57c1961..e50a08c 100644
+--- a/tun_linux.go
++++ b/tun_linux.go
+@@ -53,6 +53,11 @@ func New(options Options) (Tun, error) {
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if options.CapturePolicy.PackageManagedTun(options.Name) {
++			if err := checkPersistentTun(tunFd, options.Name); err != nil {
++				return nil, E.Errors(err, unix.Close(tunFd))
++			}
++		}
+ 		tunLink, err := netlink.LinkByName(options.Name)
+ 		if err != nil {
+ 			return nil, E.Errors(err, unix.Close(tunFd))

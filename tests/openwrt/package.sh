@@ -3,8 +3,8 @@ set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 package=${1:?usage: package.sh APK_FILE}
 package=$(CDPATH= cd -- "$(dirname "$package")" && pwd)/$(basename "$package")
-docker run --rm -i --network none -v "$package:/candidate.apk:ro" -v "$repo:/repo:ro" \
-    "$(cat "$repo/openwrt/apk-image")" sh -s <<'SH'
+docker run --rm -i --cap-add NET_ADMIN --device /dev/net/tun --network none -v "$package:/candidate.apk:ro" -v "$repo:/repo:ro" \
+    mihomo-native-test:local sh -s <<'SH'
 set -eu
 mkdir -p /etc/init.d /etc/mihomo/tailnet
 cat > /etc/rc.common <<'RC'
@@ -19,12 +19,15 @@ esac
 RC
 cp /repo/openwrt/mihomo.init /etc/init.d/mihomo
 chmod 755 /etc/init.d/mihomo
+printf 'config defaults\n option input ACCEPT\n option output ACCEPT\n option forward REJECT\nconfig zone lan\n option name lan\n option device br-lan\n' > /etc/config/firewall
+printf 'config interface lan\n option device br-lan\n' > /etc/config/network
+fw4 start
 printf 'external jsonnet output\n' > /etc/mihomo/config.yaml
 printf 'existing identity\n' > /etc/mihomo/tailnet/tailscaled.state
 sha256sum /etc/mihomo/config.yaml /etc/mihomo/tailnet/tailscaled.state > /tmp/state.sha256
 arch=$(apk --print-arch)
 apk mkpkg --info name:openwrt-test-deps --info version:1-r0 --info "arch:$arch" \
-    --info 'provides:procd=1 kmod-tun=1 nftables=1 firewall4=1 ip-full=1 ca-bundle=1' \
+    --info 'provides:uci=1 procd=1 kmod-tun=1 firewall4=1 ip-full=1 ca-bundle=1' \
     --output /tmp/deps.apk
 printf 'aarch64_cortex-a53\n%s\n' "$arch" > /etc/apk/arch
 touch /tmp/service-running
@@ -33,6 +36,7 @@ printf 'stop\nenable\nstart\n' > /tmp/expected-events
 cmp /tmp/service-events /tmp/expected-events
 sha256sum -c /tmp/state.sha256
 apk info --who-owns /usr/bin/mihomo
+test -e /sys/class/net/mihomo0/tun_flags
 
 apk del --no-network --repositories-file /dev/null mihomo-native
 mkdir -p /tmp/old/etc/init.d
@@ -57,6 +61,7 @@ test ! -e /tmp/service-running
 
 apk del --no-network --repositories-file /dev/null mihomo-native
 test ! -e /usr/bin/mihomo
+! uci show firewall | grep mihomo_
 test ! -e /tmp/service-enabled
 sha256sum -c /tmp/state.sha256
 printf 'PASS APK install, upgrade hooks, stopped-service preservation and removal\n'
