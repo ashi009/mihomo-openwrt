@@ -1,0 +1,8 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "no_gvisor_test",
+    srcs = ["check_deps.sh"],
+    args = ["$(location //:mihomo_linux_arm64)"],
+    data = ["//:mihomo_linux_arm64"],
+)

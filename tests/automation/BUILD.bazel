@@ -1,0 +1,19 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "test_provision",
+    srcs = ["test_provision.py"],
+    data = ["//scripts:provision-tailnet.py"],
+    main = "test_provision.py",
+)
+
+py_test(
+    name = "test_upstream",
+    srcs = ["test_upstream.py"],
+    data = [
+        "//:upstream.json",
+        "//patches:all_patches",
+        "//scripts:update-upstream.py",
+    ],
+    main = "test_upstream.py",
+)

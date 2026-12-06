@@ -2,6 +2,7 @@
   "repository": "vernesong/mihomo",
   "branch": "Alpha",
   "revision": "96feb2a175eb65b05ae2a60d222a279f90990695",
+  "sha256": "4f1bed6cb4483b3666b46670fa8938a6d51f4d9b0a54feaff2b185b8d835eac2",
   "dependencies": {
     "github.com/metacubex/sing-tun": "v0.4.29"
   },
