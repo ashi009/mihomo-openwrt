@@ -13,6 +13,7 @@ type CapturePolicy struct {
 	UDPBypassDestinations     []UDPBypassDestination `yaml:"udp-bypass-destinations" json:"udp-bypass-destinations,omitempty"`
 	UDPRejectOutsideDNSBypass []uint16               `yaml:"udp-reject-outside-dns-bypass" json:"udp-reject-outside-dns-bypass,omitempty"`
 	DNSBypassDomainSet        string                 `yaml:"dns-bypass-domain-set" json:"dns-bypass-domain-set,omitempty"`
+	DNSBypassRules            bool                   `yaml:"dns-bypass-rules" json:"dns-bypass-rules,omitempty"`
 	Firewall4Managed          bool                   `yaml:"firewall4-managed" json:"firewall4-managed"`
 	SourceInterfaces          []string               `yaml:"source-interfaces" json:"source-interfaces"`
 	Sources                   []netip.Prefix         `yaml:"sources" json:"sources"`
@@ -48,9 +49,10 @@ func (p *CapturePolicy) Validate() error {
 	if len(p.Sources) == 0 || len(p.Ports) == 0 || p.DNSPort == 0 || p.BypassMark == 0 {
 		return fmt.Errorf("capture-policy needs sources, ports, dns-port and bypass-mark")
 	}
-	if p.FakeIP.IsValid() || p.DNSBypassDomainSet == "" {
+	dnsBypassEnabled := p.DNSBypassDomainSet != "" || p.DNSBypassRules
+	if p.FakeIP.IsValid() || !dnsBypassEnabled {
 		if !p.FakeIP.Addr().Is4() || p.FakeIP != p.FakeIP.Masked() {
-			return fmt.Errorf("capture-policy needs a canonical IPv4 fake-ip prefix or dns-bypass-domain-set")
+			return fmt.Errorf("capture-policy needs a canonical IPv4 fake-ip prefix, dns-bypass-domain-set, or dns-bypass-rules")
 		}
 	}
 	for _, group := range []struct {
@@ -63,8 +65,8 @@ func (p *CapturePolicy) Validate() error {
 			}
 		}
 	}
-	if len(p.UDPRejectOutsideDNSBypass) > 0 && p.DNSBypassDomainSet == "" {
-		return fmt.Errorf("udp-reject-outside-dns-bypass requires dns-bypass-domain-set")
+	if len(p.UDPRejectOutsideDNSBypass) > 0 && !dnsBypassEnabled {
+		return fmt.Errorf("udp-reject-outside-dns-bypass requires dns-bypass-domain-set or dns-bypass-rules")
 	}
 	for _, dest := range p.UDPBypassDestinations {
 		if !dest.Prefix.Addr().Is4() || dest.Prefix != dest.Prefix.Masked() {

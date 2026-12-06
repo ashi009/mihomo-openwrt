@@ -1,10 +1,10 @@
 # Native patch series
 
-The native build applies 14 patches across three source trees. The entries below follow [source preparation order](scripts/prepare-native.sh). Numbering restarts in each directory. [Upstream pins](upstream.json)
+The native build applies 17 patches across four source trees. The entries below follow [source preparation order](scripts/prepare-native.sh). Numbering restarts in each directory. [Upstream pins](upstream.json)
 
 ## Mihomo
 
-The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://github.com/MetaCubeX/mihomo/commit/5807ee08fd27a35b73eb38957953fd83ed75abcd) with `git am` in the order shown. The native build applies both to [vernesong/mihomo at 96feb2a1](https://github.com/vernesong/mihomo/commit/96feb2a175eb65b05ae2a60d222a279f90990695), followed by the five router patches.
+The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://github.com/MetaCubeX/mihomo/commit/5807ee08fd27a35b73eb38957953fd83ed75abcd) with `git am` in the order shown. The native build applies both to [vernesong/mihomo at 96feb2a1](https://github.com/vernesong/mihomo/commit/96feb2a175eb65b05ae2a60d222a279f90990695), followed by the six router patches.
 
 | Portable patch | Change |
 | --- | --- |
@@ -18,6 +18,7 @@ The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://
 | [0003 · Capture policy](patches/mihomo/0003-capture-policy.patch) | Validate `tun.capture-policy` and pass it to sing-tun. |
 | [0004 · Service lifecycle](patches/mihomo/0004-service-lifecycle.patch) | Supervise native startup and service ownership. |
 | [0005 · DNS capture decisions](patches/mihomo/0005-dns-publish-real-ip-capture-decisions.patch) | Publish real IPv4 decisions to timed nftables sets before replying to LAN clients. Depends on portable 0001 and the native sing-tun code. Portable 0002 is optional. |
+| [0006 · Rule-driven DNS bypass](patches/mihomo/0006-rule-driven-dns-bypass.patch) | Evaluate `tunnel.MatchDomainDirect` for `dns-bypass-rules`, enforce Capture-Wins DNS publication, and flush resolver/`@dns4_direct` (`FlushCaptureDNSDirect`) on dynamic `Selector` switches. |
 
 The build then copies the [native service and tailnet implementation](native/component/) into Mihomo.
 
@@ -26,6 +27,11 @@ The build then copies the [native service and tailnet implementation](native/com
 1. [0001 · Packet injection](patches/tailscale/0001-native-injected-packets.patch) allows tstun packet injection without netstack.
 2. [0002 · Embedded DNS](patches/tailscale/0002-embedding-dns.patch) lets the host provide a DNS lookup function.
 3. [0003 · PeerAPI shutdown](patches/tailscale/0003-peerapi-shutdown.patch) skips PeerAPI cleanup when the client is omitted.
+4. [0004 · Low-memory batch size](patches/tailscale/0004-lowmem-batch-size.patch) aligns `net/batching.IdealBatchSize` to `64` with WireGuard-Go for low-memory routers.
+
+## WireGuard-Go v0.0.0-20260715223240-2e01ba5b00f0
+
+1. [0001 · Low-memory batch size](patches/wireguard/0001-lowmem-batch-size.patch) lowers `conn.IdealBatchSize` from `128` to `64` (preserving 64 KiB GSO/GRO splits at Tailscale's 1280 MTU) and lowers `QueueOutboundSize` / `QueueInboundSize` / `QueueHandshakeSize` from `1024` to `128`.
 
 ## sing-tun v0.4.29
 
@@ -34,6 +40,6 @@ The build then copies the [native service and tailnet implementation](native/com
 3. [0003 · OpenWrt firewall ownership](patches/sing-tun/0003-package-firewall.patch) delegates fw4 zone permissions to the APK.
 4. [0004 · Persistent capture](patches/sing-tun/0004-persistent-capture.patch) retains the package-owned TUN and forward guard across service restarts. Chain replacement preserves DNS elements and their kernel expiry times. Uninstall removes the guard and TUN. A reboot clears the in-memory DNS state.
 
-After these four patches, the build copies the [native sing-tun source](native/sing-tun/). This is where `udp-bypass-destinations` and `udp-reject-outside-dns-bypass` are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go)
+After these four patches, the build copies the [native sing-tun source](native/sing-tun/). This is where `udp-bypass-destinations`, `udp-reject-outside-dns-bypass`, `dns-bypass-rules`, `FlushCaptureDNSDirect`, and the `inet4_route_exclude_static_set` interval set are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go) · [DNS sets](native/sing-tun/capture_dns_linux.go)
 
 [Jsonnet configuration](config/) · [Build](scripts/build-native.sh) · [Linux tests](tests/linux/run.sh) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)

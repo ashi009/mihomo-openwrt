@@ -17,7 +17,8 @@ if grep -E '(^|/)gvisor(/|$)|^github.com/metacubex/tailscale(/|$)|^tailscale.com
     echo 'unexpected userspace stack or fork in the native dependency graph' >&2
     exit 1
 fi
-go test -mod=mod ./dns -run '^(TestAddressAnswerTTLs|TestDNSNames)$' -count=1
+go test -mod=mod ./dns -run '^(TestAddressAnswerTTLs|TestDNSNames|TestCapturePublisherCaptureWins)$' -count=1
+go test -mod=mod ./tunnel -run '^TestMatchDomainDirect$' -count=1
 go test -mod=mod tailscale.com/net/dnscache -run TestResolverLookupHook -count=1
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -mod=mod -tags with_gvisor,no_tailscale -c ./component/tailnet -o "$work/native.test"
 
