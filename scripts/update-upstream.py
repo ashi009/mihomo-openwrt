@@ -2,6 +2,7 @@
 """Resolve Alpha, update pins, and write a linked changelog; never execute upstream text."""
 import argparse
 import base64
+import hashlib
 import html
 import json
 import os
@@ -9,6 +10,11 @@ from pathlib import Path
 import re
 import subprocess
 from urllib.parse import quote
+import urllib.request
+
+UPSTREAM_REPO = 'vernesong/mihomo'
+UPSTREAM_BRANCH = 'Alpha'
+TRACKED_DEPS = ('github.com/metacubex/sing-tun',)
 
 
 def api(endpoint):
@@ -113,15 +119,77 @@ def render(pin, head, summary, commits, go_mod, patch_paths, destination):
     return updated, report_path, report, body, branch
 
 
+def read_module_pin(module_text):
+    block = re.search(r'go_deps\.archive_override\((.*?)\n\)', module_text, re.S)
+    if not block:
+        raise ValueError('mihomo archive_override not found in MODULE.bazel')
+    rev_match = re.search(r'https://github\.com/vernesong/mihomo/archive/([0-9a-f]{40})\.tar\.gz', block[1])
+    sha_match = re.search(r'sha256\s*=\s*"([0-9a-f]{64})"', block[1])
+    if not rev_match or not sha_match:
+        raise ValueError('mihomo revision or sha256 not found in MODULE.bazel')
+    return rev_match[1], sha_match[1]
+
+
+def read_gomod_deps(go_mod_text, tracked=TRACKED_DEPS):
+    return dependencies(go_mod_text, tracked)
+
+
+def load_pin(root):
+    module_text = (root / 'MODULE.bazel').read_text()
+    go_mod_text = (root / 'go.mod').read_text()
+    rev, sha256 = read_module_pin(module_text)
+    return {
+        'repository': UPSTREAM_REPO,
+        'branch': UPSTREAM_BRANCH,
+        'revision': rev,
+        'sha256': sha256,
+        'dependencies': read_gomod_deps(go_mod_text),
+    }
+
+
+def update_module_and_gomod(module_text, go_mod_text, old_rev, new_rev, new_sha256, updated_deps):
+    block_match = re.search(r'go_deps\.archive_override\((.*?)\n\)', module_text, re.S)
+    if not block_match:
+        raise ValueError('mihomo archive_override not found in MODULE.bazel')
+    old_block = block_match[0]
+    new_block = old_block.replace(old_rev, new_rev)
+    new_block = re.sub(r'(sha256\s*=\s*")[0-9a-f]{64}(")', rf'\g<1>{new_sha256}\2', new_block, count=1)
+    updated_module = module_text[:block_match.start()] + new_block + module_text[block_match.end():]
+
+    updated_gomod = re.sub(
+        r'^(\s*github\.com/metacubex/mihomo\s+)v0\.0\.0-00010101000000-[0-9a-f]{12}(\s|$)',
+        rf'\g<1>v0.0.0-00010101000000-{new_rev[:12]}\2',
+        go_mod_text,
+        count=1,
+        flags=re.M,
+    )
+    for mod, version in updated_deps.items():
+        updated_gomod = re.sub(
+            r'^(\s*' + re.escape(mod) + r'\s+)v[0-9A-Za-z.+-]+(\s|$)',
+            rf'\g<1>{version}\2',
+            updated_gomod,
+            count=1,
+            flags=re.M,
+        )
+    return updated_module, updated_gomod
+
+
+def archive_sha256(repo, rev):
+    url = f'https://github.com/{repo}/archive/{rev}.tar.gz'
+    with urllib.request.urlopen(url, timeout=120) as resp:
+        return hashlib.sha256(resp.read()).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    pin_path = args.root / 'upstream.json'
-    pin = json.loads(pin_path.read_text())
+    module_path = args.root / 'MODULE.bazel'
+    go_mod_path = args.root / 'go.mod'
+    pin = load_pin(args.root)
     repo = pin['repository']
-    if repo != 'vernesong/mihomo' or pin['branch'] != 'Alpha' or not re.fullmatch('[0-9a-f]{40}', pin['revision']):
+    if repo != UPSTREAM_REPO or pin['branch'] != UPSTREAM_BRANCH or not re.fullmatch('[0-9a-f]{40}', pin['revision']):
         raise ValueError('invalid upstream pin')
     head = api(f'repos/{repo}/commits/' + quote(pin['branch'], safe=''))
     if not re.fullmatch('[0-9a-f]{40}', head['sha']):
@@ -131,10 +199,23 @@ def main():
     if head['sha'] != pin['revision']:
         summary, commits = comparison(repo, pin['revision'], head['sha'])
         module = api(f'repos/{repo}/contents/go.mod?ref={head["sha"]}')
-        go_mod = base64.b64decode(module['content']).decode()
+        upstream_go_mod = base64.b64decode(module['content']).decode()
         patch_paths = mihomo_patch_paths(args.root)
-        updated, report_path, report, body, branch = render(pin, head, summary, commits, go_mod, patch_paths, os.environ.get('GITHUB_REPOSITORY', 'ashi009/mihomo-nogvisor'))
-        pin_path.write_text(json.dumps(updated, indent=2) + '\n')
+        updated, report_path, report, body, branch = render(
+            pin, head, summary, commits, upstream_go_mod, patch_paths,
+            os.environ.get('GITHUB_REPOSITORY', 'ashi009/mihomo-nogvisor'),
+        )
+        new_sha256 = archive_sha256(repo, head['sha'])
+        new_module, new_gomod = update_module_and_gomod(
+            module_path.read_text(),
+            go_mod_path.read_text(),
+            pin['revision'],
+            head['sha'],
+            new_sha256,
+            updated['dependencies'],
+        )
+        module_path.write_text(new_module)
+        go_mod_path.write_text(new_gomod)
         target = args.root / report_path
         target.parent.mkdir(exist_ok=True)
         target.write_text(report)

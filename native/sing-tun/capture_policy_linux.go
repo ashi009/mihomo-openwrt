@@ -49,6 +49,24 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 		// forwarding when the TUN route or its policy rule disappears.
 		guard := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_guard", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityMangle, Type: nftables.ChainTypeFilter})
 		add(guard, meta(expr.MetaKeyOIFNAME, nftablesIfname(r.tunOptions.Name), false), bypass)
+		// Let already-established direct TCP flows finish even after short
+		// @dns4_direct DNS TTLs expire; new TCP SYNs and UDP stay fail-closed.
+		establishedTCP := append(proto(unix.IPPROTO_TCP),
+			&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+			&expr.Bitwise{
+				SourceRegister: 1,
+				DestRegister:   1,
+				Len:            4,
+				Mask:           binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED),
+				Xor:            binaryutil.NativeEndian.PutUint32(0),
+			},
+			&expr.Cmp{
+				Op:       expr.CmpOpNeq,
+				Register: 1,
+				Data:     binaryutil.NativeEndian.PutUint32(0),
+			},
+		)
+		add(guard, establishedTCP, bypass)
 		r.captureExclusions(nft, table, guard)
 		add(guard, nil, &expr.Verdict{Kind: expr.VerdictDrop})
 	}

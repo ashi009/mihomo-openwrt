@@ -7,6 +7,9 @@ PROG=/usr/bin/mihomo
 DATA=/etc/mihomo
 CONFIG=$DATA/config.yaml
 RUNNING=$DATA/running.yaml
+CACHE_LINK=$DATA/cache.db
+CACHE_PERSIST=$DATA/cache.db.persist
+CACHE_TMP=/tmp/mihomo-cache.db
 
 check_config() {
 	local output status
@@ -16,11 +19,28 @@ check_config() {
 	return "$status"
 }
 
+prepare_cache() {
+	if [ -f "$CACHE_LINK" ] && [ ! -L "$CACHE_LINK" ]; then
+		mv "$CACHE_LINK" "$CACHE_PERSIST" || return 1
+	fi
+	if [ ! -s "$CACHE_TMP" ] && [ -s "$CACHE_PERSIST" ]; then
+		cp "$CACHE_PERSIST" "$CACHE_TMP.new" && chmod 600 "$CACHE_TMP.new" && mv "$CACHE_TMP.new" "$CACHE_TMP" || return 1
+	fi
+	ln -sfn "$CACHE_TMP" "$CACHE_LINK"
+}
+
+persist_cache() {
+	if [ -s "$CACHE_TMP" ]; then
+		cp "$CACHE_TMP" "$CACHE_PERSIST.new" && chmod 600 "$CACHE_PERSIST.new" && mv "$CACHE_PERSIST.new" "$CACHE_PERSIST" || return 1
+	fi
+}
+
 start_service() {
 	[ -x "$PROG" ] && [ -s "$CONFIG" ] || return 1
 	check_config || return 1
 	/usr/libexec/mihomo-firewall prepare-tun || return 1
 	umask 077
+	prepare_cache || return 1
 	cp "$CONFIG" "$RUNNING.new" && mv "$RUNNING.new" "$RUNNING" || return 1
 	procd_open_instance core
 	procd_set_param command "$PROG" -service -d "$DATA" -f "$RUNNING"
@@ -46,7 +66,10 @@ service_stopped() {
 	# procd may return while the process is still handling SIGTERM.
 	local attempt output
 	for attempt in $(seq 1 20); do
-		output=$("$PROG" -cleanup -d "$DATA" -f "$RUNNING" 2>&1) && return 0
+		if output=$("$PROG" -cleanup -d "$DATA" -f "$RUNNING" 2>&1); then
+			persist_cache || logger -t mihomo "failed to persist cache.db"
+			return 0
+		fi
 		sleep 1
 	done
 	printf '%s\n' "$output" | logger -t mihomo

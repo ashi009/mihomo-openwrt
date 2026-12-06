@@ -3,7 +3,10 @@ load("@rules_python//python:defs.bzl", "py_test")
 py_test(
     name = "test_provision",
     srcs = ["test_provision.py"],
-    data = ["//scripts:provision-tailnet.py"],
+    data = [
+        "//:go.mod",
+        "//scripts:provision-tailnet.py",
+    ],
     main = "test_provision.py",
 )
 
@@ -11,7 +14,8 @@ py_test(
     name = "test_upstream",
     srcs = ["test_upstream.py"],
     data = [
-        "//:upstream.json",
+        "//:MODULE.bazel",
+        "//:go.mod",
         "//patches:all_patches",
         "//scripts:update-upstream.py",
     ],

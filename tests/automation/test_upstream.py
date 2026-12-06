@@ -65,6 +65,38 @@ class UpstreamTests(unittest.TestCase):
         self.assertIn('\\[click\\]', line)
         self.assertNotIn('body', line)
 
+    def test_module_and_gomod_single_source_of_truth(self):
+        root = Path(__file__).resolve().parents[2]
+        pin = u.load_pin(root)
+        self.assertRegex(pin['revision'], r'^[0-9a-f]{40}$')
+        self.assertRegex(pin['sha256'], r'^[0-9a-f]{64}$')
+        self.assertIn('github.com/metacubex/sing-tun', pin['dependencies'])
+
+        old, new = 'a' * 40, 'b' * 40
+        sample_module = (
+            'go_deps.archive_override(\n'
+            '    path = "github.com/metacubex/mihomo",\n'
+            f'    sha256 = "{"0" * 64}",\n'
+            f'    strip_prefix = "mihomo-{old}",\n'
+            f'    urls = ["https://github.com/vernesong/mihomo/archive/{old}.tar.gz"],\n'
+            ')\n'
+        )
+        sample_gomod = (
+            'require (\n'
+            f'\tgithub.com/metacubex/mihomo v0.0.0-00010101000000-{old[:12]}\n'
+            '\tgithub.com/metacubex/sing-tun v0.4.21\n'
+            ')\n'
+        )
+        updated_module, updated_gomod = u.update_module_and_gomod(
+            sample_module, sample_gomod, old, new, '1' * 64,
+            {'github.com/metacubex/sing-tun': 'v0.4.29'},
+        )
+        self.assertIn(f'strip_prefix = "mihomo-{new}"', updated_module)
+        self.assertIn(f'archive/{new}.tar.gz', updated_module)
+        self.assertIn(f'sha256 = "{"1" * 64}"', updated_module)
+        self.assertIn(f'github.com/metacubex/mihomo v0.0.0-00010101000000-{new[:12]}', updated_gomod)
+        self.assertIn('github.com/metacubex/sing-tun v0.4.29', updated_gomod)
+
 
 if __name__ == '__main__':
     unittest.main()
