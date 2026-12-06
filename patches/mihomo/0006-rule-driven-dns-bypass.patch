@@ -1,0 +1,650 @@
+From 04fae14bd0d5d258f5296c3e7cfee5f9209ab653 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <xiaoyi.shi@wondersco.com>
+Date: Sun, 6 Dec 2026 15:54:08 +0800
+Subject: [PATCH] capture: rule-driven DNS bypass, Capture-Wins, and selector
+ invalidation
+
+---
+ config/config.go          |  23 +++++---
+ dns/capture.go            |  71 ++++++++++++++++++++++
+ dns/capture_test.go       |  87 +++++++++++++++++++++++++++
+ dns/resolver.go           |  21 +++++--
+ hub/executor/executor.go  |  45 +++++++++++++-
+ hub/route/proxies.go      |   2 +
+ tunnel/dns_bypass.go      | 121 ++++++++++++++++++++++++++++++++++++++
+ tunnel/dns_bypass_test.go | 120 +++++++++++++++++++++++++++++++++++++
+ 8 files changed, 474 insertions(+), 16 deletions(-)
+ create mode 100644 dns/capture_test.go
+ create mode 100644 tunnel/dns_bypass.go
+ create mode 100644 tunnel/dns_bypass_test.go
+
+diff --git a/config/config.go b/config/config.go
+index aa10056..59ea779 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -153,6 +153,7 @@ type NTP struct {
+ // DNS config
+ type DNS struct {
+ 	CaptureBypass         P.RuleProvider
++	CaptureBypassRules    bool
+ 	Enable                bool
+ 	PreferH3              bool
+ 	IPv6                  bool
+@@ -747,15 +748,23 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil && policy.DNSBypassDomainSet != "" {
+-		provider := ruleProviders[policy.DNSBypassDomainSet]
+-		if provider == nil || provider.Behavior() != P.Domain {
+-			return nil, fmt.Errorf("dns-bypass-domain-set requires a domain rule provider: %s", policy.DNSBypassDomainSet)
++	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil {
++		if policy.DNSBypassDomainSet != "" {
++			provider := ruleProviders[policy.DNSBypassDomainSet]
++			if provider == nil || provider.Behavior() != P.Domain {
++				return nil, fmt.Errorf("dns-bypass-domain-set requires a domain rule provider: %s", policy.DNSBypassDomainSet)
++			}
++			if dnsCfg.EnhancedMode != C.DNSMapping {
++				return nil, fmt.Errorf("dns-bypass-domain-set requires redir-host DNS")
++			}
++			dnsCfg.CaptureBypass = provider
+ 		}
+-		if dnsCfg.EnhancedMode != C.DNSMapping {
+-			return nil, fmt.Errorf("dns-bypass-domain-set requires redir-host DNS")
++		if policy.DNSBypassRules {
++			if dnsCfg.EnhancedMode != C.DNSMapping {
++				return nil, fmt.Errorf("dns-bypass-rules requires redir-host DNS")
++			}
++			dnsCfg.CaptureBypassRules = true
+ 		}
+-		dnsCfg.CaptureBypass = provider
+ 	}
+ 	config.DNS = dnsCfg
+ 
+diff --git a/dns/capture.go b/dns/capture.go
+index 05df8a5..f37b9a6 100644
+--- a/dns/capture.go
++++ b/dns/capture.go
+@@ -3,6 +3,9 @@ package dns
+ import (
+ 	"maps"
+ 	"net/netip"
++	"time"
++
++	"github.com/metacubex/mihomo/common/lru"
+ )
+ 
+ // SetCaptureIPv4 publishes routable answers before recording or serving them.
+@@ -28,3 +31,71 @@ func (s *Service) SetCaptureIPv4(publish func(string, map[netip.Addr]uint32) err
+ 		return nil
+ 	}
+ }
++
++// CapturePublisher enforces Capture-Wins when publishing DNS decisions:
++// if an IP was recently claimed by a captured/proxied query, subsequent
++// direct queries sharing that IP remain captured until the claim expires.
++type CapturePublisher struct {
++	classify     func(string) bool
++	publish      func(map[netip.Addr]uint32, bool) error
++	captureUntil *lru.LruCache[netip.Addr, int64]
++	now          func() time.Time
++}
++
++func NewCapturePublisher(classify func(string) bool, publish func(map[netip.Addr]uint32, bool) error) *CapturePublisher {
++	return &CapturePublisher{
++		classify:     classify,
++		publish:      publish,
++		captureUntil: lru.New(lru.WithSize[netip.Addr, int64](4096)),
++		now:          time.Now,
++	}
++}
++
++func (p *CapturePublisher) Reset() {
++	if p.captureUntil != nil {
++		p.captureUntil.Clear()
++	}
++}
++
++func (p *CapturePublisher) Publish(host string, ttls map[netip.Addr]uint32) error {
++	nowNano := p.now().UnixNano()
++	if !p.classify(host) {
++		for ip, ttl := range ttls {
++			if ttl == 0 {
++				ttl = 1
++			}
++			until := nowNano + int64(ttl)*int64(time.Second)
++			p.captureUntil.Compute(ip, func(prev int64, exists bool) (int64, bool) {
++				if exists && prev > until {
++					return prev, false
++				}
++				return until, false
++			})
++		}
++		return p.publish(ttls, false)
++	}
++
++	var directIPs, capturedIPs map[netip.Addr]uint32
++	for ip, ttl := range ttls {
++		if until, ok := p.captureUntil.Get(ip); ok && nowNano < until {
++			if capturedIPs == nil {
++				capturedIPs = make(map[netip.Addr]uint32, len(ttls))
++			}
++			capturedIPs[ip] = ttl
++		} else {
++			if directIPs == nil {
++				directIPs = make(map[netip.Addr]uint32, len(ttls))
++			}
++			directIPs[ip] = ttl
++		}
++	}
++	if len(directIPs) > 0 {
++		if err := p.publish(directIPs, true); err != nil {
++			return err
++		}
++	}
++	if len(capturedIPs) > 0 {
++		return p.publish(capturedIPs, false)
++	}
++	return nil
++}
+diff --git a/dns/capture_test.go b/dns/capture_test.go
+new file mode 100644
+index 0000000..e6b734c
+--- /dev/null
++++ b/dns/capture_test.go
+@@ -0,0 +1,87 @@
++package dns
++
++import (
++	"net/netip"
++	"testing"
++	"time"
++)
++
++func TestCapturePublisherCaptureWins(t *testing.T) {
++	type call struct {
++		ips    []netip.Addr
++		direct bool
++	}
++	var calls []call
++	now := time.Unix(1_700_000_000, 0)
++
++	pub := NewCapturePublisher(
++		func(host string) bool {
++			return host == "www.apple.com" || host == "cdn.direct.test"
++		},
++		func(ttls map[netip.Addr]uint32, direct bool) error {
++			var ips []netip.Addr
++			for ip := range ttls {
++				ips = append(ips, ip)
++			}
++			calls = append(calls, call{ips: ips, direct: direct})
++			return nil
++		},
++	)
++	pub.now = func() time.Time { return now }
++
++	sharedIP := netip.MustParseAddr("23.61.213.25")
++	onlyDirectIP := netip.MustParseAddr("110.242.69.21")
++
++	// Proxied domain claims sharedIP for 60s.
++	if err := pub.Publish("proxied.example.com", map[netip.Addr]uint32{sharedIP: 60}); err != nil {
++		t.Fatal(err)
++	}
++	if len(calls) != 1 || calls[0].direct {
++		t.Fatalf("expected captured publish, got %+v", calls)
++	}
++
++	// Direct domain returning both sharedIP and onlyDirectIP:
++	// sharedIP must stay captured, onlyDirectIP goes to direct.
++	calls = nil
++	if err := pub.Publish("www.apple.com", map[netip.Addr]uint32{sharedIP: 60, onlyDirectIP: 60}); err != nil {
++		t.Fatal(err)
++	}
++	if len(calls) != 2 {
++		t.Fatalf("expected split direct+captured publish calls, got %+v", calls)
++	}
++	var gotDirect, gotCapture bool
++	for _, c := range calls {
++		if c.direct && len(c.ips) == 1 && c.ips[0] == onlyDirectIP {
++			gotDirect = true
++		}
++		if !c.direct && len(c.ips) == 1 && c.ips[0] == sharedIP {
++			gotCapture = true
++		}
++	}
++	if !gotDirect || !gotCapture {
++		t.Fatalf("unexpected split calls: %+v", calls)
++	}
++
++	// After 61s claim expires, sharedIP can move to direct.
++	now = now.Add(61 * time.Second)
++	calls = nil
++	if err := pub.Publish("www.apple.com", map[netip.Addr]uint32{sharedIP: 60}); err != nil {
++		t.Fatal(err)
++	}
++	if len(calls) != 1 || !calls[0].direct || calls[0].ips[0] != sharedIP {
++		t.Fatalf("expected direct publish after expiry, got %+v", calls)
++	}
++
++	// Reset clears active claims (used on manual Selector switch).
++	if err := pub.Publish("proxied.example.com", map[netip.Addr]uint32{sharedIP: 60}); err != nil {
++		t.Fatal(err)
++	}
++	pub.Reset()
++	calls = nil
++	if err := pub.Publish("www.apple.com", map[netip.Addr]uint32{sharedIP: 60}); err != nil {
++		t.Fatal(err)
++	}
++	if len(calls) != 1 || !calls[0].direct {
++		t.Fatalf("expected direct publish after Reset, got %+v", calls)
++	}
++}
+diff --git a/dns/resolver.go b/dns/resolver.go
+index b8742f2..b852176 100644
+--- a/dns/resolver.go
++++ b/dns/resolver.go
+@@ -47,6 +47,8 @@ type Resolver struct {
+ 	group                 singleflight.Group[*D.Msg]
+ 	cache                 dnsCache
+ 	policy                []dnsPolicy
++	directMatch           func(string) bool
++	directPolicyClients   []dnsClient
+ 	defaultResolver       *Resolver
+ }
+ 
+@@ -259,7 +261,7 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
+ }
+ 
+ func (r *Resolver) matchPolicy(m *D.Msg) []dnsClient {
+-	if r.policy == nil {
++	if r.policy == nil && r.directMatch == nil {
+ 		return nil
+ 	}
+ 
+@@ -273,6 +275,9 @@ func (r *Resolver) matchPolicy(m *D.Msg) []dnsClient {
+ 			return dnsClients
+ 		}
+ 	}
++	if r.directMatch != nil && len(r.directPolicyClients) > 0 && r.directMatch(domain) {
++		return r.directPolicyClients
++	}
+ 	return nil
+ }
+ 
+@@ -481,6 +486,8 @@ type Config struct {
+ 	FallbackLazyQuery    bool
+ 	Policy               []Policy
+ 	ProxyServerPolicy    []Policy
++	DirectMatch          func(string) bool
++	DirectPolicy         []NameServer
+ 	CacheAlgorithm       string
+ 	CacheMaxSize         int
+ }
+@@ -595,11 +602,13 @@ func NewResolver(config Config) (rs Resolvers) {
+ 	}
+ 
+ 	r := &Resolver{
+-		ipv6:        config.IPv6,
+-		main:        cacheTransform(config.Main),
+-		cache:       config.newCache(),
+-		ipv6Timeout: time.Duration(config.IPv6Timeout) * time.Millisecond,
+-		policy:      makePolicy(config.Policy),
++		ipv6:                config.IPv6,
++		main:                cacheTransform(config.Main),
++		cache:               config.newCache(),
++		ipv6Timeout:         time.Duration(config.IPv6Timeout) * time.Millisecond,
++		policy:              makePolicy(config.Policy),
++		directMatch:         config.DirectMatch,
++		directPolicyClients: cacheTransform(config.DirectPolicy),
+ 	}
+ 	r.defaultResolver = defaultResolver
+ 	rs.Resolver = r
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 14d378a..519ac9e 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -266,6 +266,19 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+ 		return dns.ReCreateServer("", nil, nil)
+ 	}
+ 
++	var directMatch func(string) bool
++	var directPolicy []dns.NameServer
++	if c.CaptureBypassRules {
++		directMatch = func(host string) bool {
++			direct, _ := tunnel.MatchDomainDirect(host)
++			return direct
++		}
++		directPolicy = c.ProxyServerNameserver
++		if len(directPolicy) == 0 {
++			directPolicy = c.DirectNameServer
++		}
++	}
++
+ 	ipv6 := c.IPv6 && generalIPv6
+ 	r := dns.NewResolver(dns.Config{
+ 		Main:                 c.NameServer,
+@@ -277,6 +290,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+ 		FallbackLazyQuery:    c.FallbackLazyQuery,
+ 		Default:              c.DefaultNameserver,
+ 		Policy:               c.NameServerPolicy,
++		DirectMatch:          directMatch,
++		DirectPolicy:         directPolicy,
+ 		ProxyServer:          c.ProxyServerNameserver,
+ 		ProxyServerPolicy:    c.ProxyServerPolicy,
+ 		DirectServer:         c.DirectNameServer,
+@@ -302,11 +317,35 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+ 	}
+ 
+ 	s := dns.NewService(r, m)
+-	if provider := c.CaptureBypass; provider != nil {
+-		s.SetCaptureIPv4(func(host string, ttls map[netip.Addr]uint32) error {
+-			direct := provider.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
++	if c.CaptureBypassRules {
++		classify := func(host string) bool {
++			if direct, decided := tunnel.MatchDomainDirect(host); decided {
++				return direct
++			}
++			if c.CaptureBypass != nil {
++				return c.CaptureBypass.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
++			}
++			return false
++		}
++		publisher := dns.NewCapturePublisher(classify, func(ttls map[netip.Addr]uint32, direct bool) error {
+ 			return tun.UpdateCaptureDNS("mihomo", ttls, direct)
+ 		})
++		s.SetCaptureIPv4(publisher.Publish)
++		tunnel.SetSelectorSwitchHook(func(group, selected string) {
++			r.ClearCache()
++			publisher.Reset()
++			if err := tun.FlushCaptureDNSDirect("mihomo"); err != nil {
++				log.Warnln("[Capture] flush dns4_direct on %s->%s: %v", group, selected, err)
++			}
++		})
++	} else {
++		tunnel.SetSelectorSwitchHook(nil)
++		if provider := c.CaptureBypass; provider != nil {
++			s.SetCaptureIPv4(func(host string, ttls map[netip.Addr]uint32) error {
++				direct := provider.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
++				return tun.UpdateCaptureDNS("mihomo", ttls, direct)
++			})
++		}
+ 	}
+ 
+ 	resolver.DefaultResolver = r
+diff --git a/hub/route/proxies.go b/hub/route/proxies.go
+index e8623b5..613f0b9 100644
+--- a/hub/route/proxies.go
++++ b/hub/route/proxies.go
+@@ -96,6 +96,7 @@ func updateProxy(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 
+ 	cachefile.Cache().SetSelected(proxy.Name(), req.Name)
++	tunnel.NotifySelectorSwitch(proxy.Name(), req.Name)
+ 	if SwitchProxiesCallback != nil {
+ 		// refresh tray menu
+ 		go SwitchProxiesCallback(proxy.Name(), req.Name)
+@@ -152,6 +153,7 @@ func unfixedProxy(w http.ResponseWriter, r *http.Request) {
+ 	if selectAble, ok := proxy.Adapter().(outboundgroup.SelectAble); ok && proxy.Type() != C.Selector {
+ 		selectAble.ForceSet("")
+ 		cachefile.Cache().SetSelected(proxy.Name(), "")
++		tunnel.NotifySelectorSwitch(proxy.Name(), "")
+ 		render.NoContent(w, r)
+ 		return
+ 	}
+diff --git a/tunnel/dns_bypass.go b/tunnel/dns_bypass.go
+new file mode 100644
+index 0000000..d039dd9
+--- /dev/null
++++ b/tunnel/dns_bypass.go
+@@ -0,0 +1,121 @@
++package tunnel
++
++import (
++	"strings"
++	"sync"
++
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++)
++
++var (
++	selectorSwitchMu   sync.RWMutex
++	selectorSwitchHook func(group, selected string)
++)
++
++// SetSelectorSwitchHook registers a callback invoked when a proxy selector changes.
++func SetSelectorSwitchHook(fn func(group, selected string)) {
++	selectorSwitchMu.Lock()
++	selectorSwitchHook = fn
++	selectorSwitchMu.Unlock()
++}
++
++// NotifySelectorSwitch notifies any registered selector-switch listener.
++func NotifySelectorSwitch(group, selected string) {
++	selectorSwitchMu.RLock()
++	fn := selectorSwitchHook
++	selectorSwitchMu.RUnlock()
++	if fn != nil {
++		fn(group, selected)
++	}
++}
++
++// MatchDomainDirect evaluates domain-based routing rules to decide whether host
++// currently resolves to DIRECT (direct=true, decided=true), a non-direct concrete
++// target such as a proxy or REJECT (direct=false, decided=true), or cannot be
++// decided before IP/port/fallback evaluation (direct=false, decided=false).
++func MatchDomainDirect(host string) (direct bool, decided bool) {
++	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
++	if host == "" {
++		return false, false
++	}
++
++	configMux.RLock()
++	defer configMux.RUnlock()
++
++	metadata := &C.Metadata{Host: host}
++
++	switch mode {
++	case Direct:
++		return true, true
++	case Global:
++		adapter, ok := proxies["GLOBAL"]
++		if !ok {
++			return false, false
++		}
++		isDirect, isDecided, _ := resolveBypassAdapter(adapter, metadata)
++		return isDirect, isDecided
++	case Rule:
++		helper := C.RuleMatchHelper{}
++		for _, rule := range rules {
++			if rw, ok := rule.(C.RuleWrapper); ok {
++				if rw.IsDisabled() {
++					continue
++				}
++				rule = rw.Unwrap()
++			}
++			switch rule.RuleType() {
++			case C.Domain, C.DomainSuffix, C.DomainKeyword, C.DomainRegex, C.DomainWildcard, C.GEOSITE:
++			case C.RuleSet:
++				rp := ruleProviders[rule.Payload()]
++				if rp == nil {
++					continue
++				}
++				if rp.Behavior() == P.IPCIDR {
++					return false, false
++				}
++			default:
++				// Stop conservatively at any IP, port, process, composite, or MATCH barrier.
++				return false, false
++			}
++
++			matched, ada := rule.Match(metadata, helper)
++			if !matched {
++				continue
++			}
++			adapter, ok := proxies[ada]
++			if !ok {
++				continue
++			}
++			isDirect, isDecided, pass := resolveBypassAdapter(adapter, metadata)
++			if pass {
++				continue
++			}
++			return isDirect, isDecided
++		}
++		return false, false
++	default:
++		return false, false
++	}
++}
++
++func resolveBypassAdapter(adapter C.Proxy, metadata *C.Metadata) (direct bool, decided bool, pass bool) {
++	for hop := 0; hop < 16 && adapter != nil; hop++ {
++		switch adapter.Type() {
++		case C.Pass:
++			return false, false, true
++		case C.Direct:
++			return true, true, false
++		case C.Reject, C.RejectDrop:
++			return false, true, false
++		case C.Rematch, C.Dns:
++			return false, false, false
++		}
++		next := adapter.Unwrap(metadata, false)
++		if next == nil || next == adapter {
++			return false, true, false
++		}
++		adapter = next
++	}
++	return false, false, false
++}
+diff --git a/tunnel/dns_bypass_test.go b/tunnel/dns_bypass_test.go
+new file mode 100644
+index 0000000..2a9332e
+--- /dev/null
++++ b/tunnel/dns_bypass_test.go
+@@ -0,0 +1,120 @@
++package tunnel
++
++import (
++	"strings"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++)
++
++type stubProxy struct {
++	C.Proxy
++	name  string
++	atype C.AdapterType
++	next  C.Proxy
++}
++
++func (p *stubProxy) Name() string             { return p.name }
++func (p *stubProxy) Type() C.AdapterType      { return p.atype }
++func (p *stubProxy) Unwrap(*C.Metadata, bool) C.Proxy { return p.next }
++
++type stubRule struct {
++	rt      C.RuleType
++	payload string
++	adapter string
++	match   func(host string) bool
++}
++
++func (r *stubRule) RuleType() C.RuleType { return r.rt }
++func (r *stubRule) Match(m *C.Metadata, _ C.RuleMatchHelper) (bool, string) {
++	if r.match != nil && r.match(m.Host) {
++		return true, r.adapter
++	}
++	return false, ""
++}
++func (r *stubRule) Adapter() string         { return r.adapter }
++func (r *stubRule) Payload() string         { return r.payload }
++func (r *stubRule) ProviderNames() []string { return nil }
++
++type stubRuleProvider struct {
++	P.RuleProvider
++	behavior P.RuleBehavior
++}
++
++func (p *stubRuleProvider) Behavior() P.RuleBehavior { return p.behavior }
++
++func TestMatchDomainDirect(t *testing.T) {
++	oldMode := mode
++	oldRules := rules
++	oldProxies := proxies
++	oldProviders := ruleProviders
++	t.Cleanup(func() {
++		configMux.Lock()
++		mode = oldMode
++		rules = oldRules
++		proxies = oldProxies
++		ruleProviders = oldProviders
++		configMux.Unlock()
++	})
++
++	directLeaf := &stubProxy{name: "DIRECT", atype: C.Direct}
++	rejectLeaf := &stubProxy{name: "REJECT", atype: C.Reject}
++	passLeaf := &stubProxy{name: "PASS", atype: C.Pass}
++	ssLeaf := &stubProxy{name: "US-Node", atype: C.Shadowsocks}
++	appleGroup := &stubProxy{name: "Apple", atype: C.Selector, next: directLeaf}
++	adGroup := &stubProxy{name: "AdBlock", atype: C.Selector, next: rejectLeaf}
++	proxyGroup := &stubProxy{name: "Proxy", atype: C.Selector, next: ssLeaf}
++
++	configMux.Lock()
++	mode = Rule
++	proxies = map[string]C.Proxy{
++		"DIRECT":  directLeaf,
++		"REJECT":  rejectLeaf,
++		"PASS":    passLeaf,
++		"Apple":   appleGroup,
++		"AdBlock": adGroup,
++		"Proxy":   proxyGroup,
++	}
++	ruleProviders = map[string]P.RuleProvider{
++		"cn-ip":     &stubRuleProvider{behavior: P.IPCIDR},
++		"cn-domain": &stubRuleProvider{behavior: P.Domain},
++	}
++	rules = []C.Rule{
++		&stubRule{rt: C.DomainSuffix, payload: "pass.test", adapter: "PASS", match: func(h string) bool { return strings.HasSuffix(h, "pass.test") }},
++		&stubRule{rt: C.DomainSuffix, payload: "apple.com", adapter: "Apple", match: func(h string) bool { return strings.HasSuffix(h, "apple.com") }},
++		&stubRule{rt: C.DomainSuffix, payload: "doubleclick.net", adapter: "AdBlock", match: func(h string) bool { return strings.HasSuffix(h, "doubleclick.net") }},
++		&stubRule{rt: C.DomainSuffix, payload: "openai.com", adapter: "Proxy", match: func(h string) bool { return strings.HasSuffix(h, "openai.com") }},
++		&stubRule{rt: C.RuleSet, payload: "cn-ip", adapter: "DIRECT", match: func(string) bool { return false }},
++		&stubRule{rt: C.DomainSuffix, payload: "after-ip.test", adapter: "DIRECT", match: func(h string) bool { return strings.HasSuffix(h, "after-ip.test") }},
++		&stubRule{rt: C.MATCH, adapter: "Proxy", match: func(string) bool { return true }},
++	}
++	configMux.Unlock()
++
++	if direct, decided := MatchDomainDirect("www.apple.com."); !direct || !decided {
++		t.Fatalf("expected www.apple.com -> (true, true), got (%v, %v)", direct, decided)
++	}
++	// Switching Selector away from DIRECT must immediately flip classification.
++	appleGroup.next = ssLeaf
++	if direct, decided := MatchDomainDirect("www.apple.com"); direct || !decided {
++		t.Fatalf("expected switched Apple -> (false, true), got (%v, %v)", direct, decided)
++	}
++	appleGroup.next = directLeaf
++
++	// REJECT must be decided=true, direct=false (never bypass REJECT).
++	if direct, decided := MatchDomainDirect("ad.doubleclick.net"); direct || !decided {
++		t.Fatalf("expected AdBlock -> (false, true), got (%v, %v)", direct, decided)
++	}
++	// PASS falls through to later domain rules.
++	if direct, decided := MatchDomainDirect("pass.test"); direct || decided {
++		t.Fatalf("expected pass.test to hit IPCIDR barrier -> (false, false), got (%v, %v)", direct, decided)
++	}
++	// Proxy domain -> (false, true).
++	if direct, decided := MatchDomainDirect("api.openai.com"); direct || !decided {
++		t.Fatalf("expected api.openai.com -> (false, true), got (%v, %v)", direct, decided)
++	}
++	// Domain rule placed after IPCIDR barrier must NOT be evaluated past the IP barrier.
++	if direct, decided := MatchDomainDirect("after-ip.test"); direct || decided {
++		t.Fatalf("expected after-ip.test stopped at cn-ip barrier -> (false, false), got (%v, %v)", direct, decided)
++	}
++}
+-- 
+2.51.0
+

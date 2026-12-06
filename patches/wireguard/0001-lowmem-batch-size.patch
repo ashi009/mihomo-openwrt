@@ -1,0 +1,30 @@
+diff --git a/conn/conn.go b/conn/conn.go
+index f178161..c217868 100644
+--- a/conn/conn.go
++++ b/conn/conn.go
+@@ -16,7 +16,7 @@ import (
+ )
+ 
+ const (
+-	IdealBatchSize = 128 // maximum number of packets handled per read and write
++	IdealBatchSize = 64 // maximum number of packets handled per read and write
+ )
+ 
+ // A ReceiveFunc receives at least one packet from the network and writes them
+diff --git a/device/queueconstants_default.go b/device/queueconstants_default.go
+index 9749cb7..29ed437 100644
+--- a/device/queueconstants_default.go
++++ b/device/queueconstants_default.go
+@@ -11,9 +11,9 @@ import "github.com/tailscale/wireguard-go/conn"
+ 
+ const (
+ 	QueueStagedSize            = conn.IdealBatchSize
+-	QueueOutboundSize          = 1024
+-	QueueInboundSize           = 1024
+-	QueueHandshakeSize         = 1024
++	QueueOutboundSize          = 128
++	QueueInboundSize           = 128
++	QueueHandshakeSize         = 128
+ 	MaxSegmentSize             = (1 << 16) - 1 // largest possible UDP datagram
+ 	PreallocatedBuffersPerPool = 0             // Disable and allow for infinite memory growth
+ )

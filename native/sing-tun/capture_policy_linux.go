@@ -8,6 +8,7 @@ import (
 	"github.com/metacubex/nftables"
 	"github.com/metacubex/nftables/binaryutil"
 	"github.com/metacubex/nftables/expr"
+	"go4.org/netipx"
 	"golang.org/x/sys/unix"
 )
 
@@ -119,6 +120,15 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 		}
 	}
 
+	var staticExcludeSet *nftables.Set
+	if len(r.tunOptions.Inet4RouteExcludeAddress) > 0 {
+		var err error
+		staticExcludeSet, err = addStaticExcludeIPv4Set(nft, table, r.tunOptions.Inet4RouteExcludeAddress)
+		if err != nil {
+			return err
+		}
+	}
+
 	var outsideSources []expr.Any
 	for _, prefix := range p.Sources {
 		outsideSources = append(outsideSources, prefixExpr(prefix, true, true)...)
@@ -126,8 +136,8 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 	for _, c := range data {
 		add(c, meta(expr.MetaKeyNFPROTO, []byte{byte(nftables.TableFamilyIPv4)}, true), bypass)
 		add(c, outsideSources, bypass)
-		for _, prefix := range r.tunOptions.Inet4RouteExcludeAddress {
-			add(c, prefixExpr(prefix, false, false), bypass)
+		if staticExcludeSet != nil {
+			add(c, nftablesCreateDestinationIPSetExprs(staticExcludeSet.ID, staticExcludeSet.Name, nftables.TableFamilyIPv4, false), bypass)
 		}
 		for _, dest := range p.UDPBypassDestinations {
 			matches := append(proto(unix.IPPROTO_UDP), prefixExpr(dest.Prefix, false, false)...)
@@ -163,7 +173,7 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 	if p.FakeIP.IsValid() {
 		add(transport, prefixExpr(p.FakeIP, false, false), &expr.Verdict{Kind: expr.VerdictReturn})
 	}
-	if p.DNSBypassDomainSet != "" {
+	if p.DNSBypassDomainSet != "" || p.DNSBypassRules {
 		for _, entry := range []struct {
 			name    string
 			verdict expr.VerdictKind
@@ -187,4 +197,44 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
 	}
 	add(transport, nil, bypass)
 	return nil
+}
+
+// addStaticExcludeIPv4Set registers the static exclude interval set in the
+// caller's nftables batch without calling Flush mid-transaction.
+func addStaticExcludeIPv4Set(nft *nftables.Conn, table *nftables.Table, prefixes []netip.Prefix) (*nftables.Set, error) {
+	var builder netipx.IPSetBuilder
+	for _, prefix := range prefixes {
+		if prefix.Addr().Is4() {
+			builder.AddPrefix(prefix)
+		}
+	}
+	ipSet, err := builder.IPSet()
+	if err != nil {
+		return nil, err
+	}
+	ranges := ipSet.Ranges()
+	if len(ranges) == 0 {
+		return nil, nil
+	}
+	elements := make([]nftables.SetElement, 0, len(ranges)*2)
+	for _, rr := range ranges {
+		elements = append(elements, nftables.SetElement{Key: rr.From().AsSlice()})
+		if endAddr := rr.To().Next(); endAddr.IsValid() {
+			elements = append(elements, nftables.SetElement{
+				Key:         endAddr.AsSlice(),
+				IntervalEnd: true,
+			})
+		}
+	}
+	set := &nftables.Set{
+		Table:    table,
+		ID:       9,
+		Name:     "inet4_route_exclude_static_set",
+		Interval: true,
+		KeyType:  nftables.TypeIPAddr,
+	}
+	if err := nft.AddSet(set, elements); err != nil {
+		return nil, err
+	}
+	return set, nil
 }

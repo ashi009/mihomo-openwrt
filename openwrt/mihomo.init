@@ -28,6 +28,7 @@ start_service() {
 	procd_set_param term_timeout 15
 	procd_set_param stdout 1
 	procd_set_param stderr 1
+	procd_set_param env GOMEMLIMIT=128MiB GOGC=50
 	procd_set_param limits nofile="65535 65535"
 	procd_close_instance
 }
