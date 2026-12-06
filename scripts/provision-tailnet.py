@@ -30,7 +30,11 @@ def provision(config_path, output):
     secret = secret_path.read_text().strip()
     if not secret:
         raise ValueError('client-secret-file is empty')
-    version = json.loads((REPO / 'upstream.json').read_text())['native_dependencies']['tailscale.com']
+    go_mod = (REPO / 'go.mod').read_text()
+    match = re.search(r'^\s*tailscale\.com\s+(v[0-9A-Za-z.+-]+)(?:\s|$)', go_mod, re.M)
+    if not match:
+        raise ValueError('tailscale.com version not found in go.mod')
+    version = match[1]
     env = dict(os.environ, TS_API_CLIENT_ID=client_id, TS_API_CLIENT_SECRET=secret,
                GOWORK='off', GOFLAGS='')
     for name in ('GOOS', 'GOARCH', 'GOARM', 'GOARM64', 'TS_BASE_URL'):
