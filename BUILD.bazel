@@ -1,5 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@rules_go//go:def.bzl", "go_binary")
+load(":tags.bzl", "NATIVE_TAGS")
 
 # gazelle:prefix github.com/ashi009/mihomo-nogvisor
 # gazelle:exclude generated
@@ -20,6 +21,7 @@ go_binary(
         "-s",
         "-w",
     ],
+    gotags = NATIVE_TAGS,
     pure = "on",
     visibility = ["//visibility:public"],
     x_defs = {
@@ -36,6 +38,7 @@ go_binary(
     ],
     goarch = "arm64",
     goos = "linux",
+    gotags = NATIVE_TAGS,
     pure = "on",
     visibility = ["//visibility:public"],
     x_defs = {

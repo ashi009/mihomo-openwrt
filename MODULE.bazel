@@ -18,9 +18,12 @@ bazel_dep(name = "rules_shell", version = "0.4.1")
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(version = "1.26.10")
 
-NATIVE_TAGS = ",".join([
+MIHOMO_TAGS = [
     "no_easytier",
     "no_zerotier",
+]
+
+TAILSCALE_OMIT_TAGS = [
     "ts_omit_advertiseexitnode",
     "ts_omit_appconnectors",
     "ts_omit_aws",
@@ -53,7 +56,7 @@ NATIVE_TAGS = ",".join([
     "ts_omit_useexitnode",
     "ts_omit_usermetrics",
     "ts_omit_webclient",
-])
+]
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_mod = "//:go.mod")
@@ -106,9 +109,9 @@ go_deps.module_override(
 )
 go_deps.gazelle_override(
     directives = [
-        "gazelle:build_tags " + NATIVE_TAGS,
+        "gazelle:build_tags " + ",".join(MIHOMO_TAGS),
         "gazelle:proto disable",
-        "gazelle:default_visibility //visibility:public",
+        "gazelle:go_visibility @@//:__pkg__",
         "gazelle:resolve go github.com/metacubex/mihomo/component/native @@//native/component/native",
         "gazelle:resolve go github.com/metacubex/mihomo/component/tailnet @@//native/component/tailnet",
         "gazelle:resolve go github.com/metacubex/sing-tun @@//native/sing-tun",
@@ -117,17 +120,15 @@ go_deps.gazelle_override(
 )
 go_deps.gazelle_override(
     directives = [
-        "gazelle:build_tags " + NATIVE_TAGS,
         "gazelle:proto disable",
-        "gazelle:default_visibility //visibility:public",
-        "gazelle:go_visibility //visibility:public",
+        "gazelle:go_visibility @@//native/sing-tun:__pkg__",
         "gazelle:resolve go github.com/metacubex/sing-tun @@//native/sing-tun",
     ],
     path = "github.com/metacubex/sing-tun",
 )
 go_deps.gazelle_override(
     directives = [
-        "gazelle:build_tags " + NATIVE_TAGS,
+        "gazelle:build_tags " + ",".join(TAILSCALE_OMIT_TAGS),
         "gazelle:proto disable",
     ],
     path = "tailscale.com",
@@ -142,4 +143,83 @@ go_deps.gazelle_override(
     build_file_generation = "on",
     path = "github.com/coreos/go-iptables",
 )
-use_repo(go_deps, "com_github_bahlo_generic_list_go", "com_github_coreos_go_iptables", "com_github_dlclark_regexp2", "com_github_easytier_easytier_easytier_go", "com_github_enfein_mieru_v3", "com_github_gobwas_ws", "com_github_gofrs_uuid_v5", "com_github_golang_snappy", "com_github_insomniacslk_dhcp", "com_github_klauspost_compress", "com_github_mdlayher_netlink", "com_github_metacubex_age", "com_github_metacubex_amneziawg_go", "com_github_metacubex_bart", "com_github_metacubex_bbolt", "com_github_metacubex_blake3", "com_github_metacubex_chacha", "com_github_metacubex_chi", "com_github_metacubex_connect_ip_go", "com_github_metacubex_cpu", "com_github_metacubex_edwards25519", "com_github_metacubex_fswatch", "com_github_metacubex_gopacket", "com_github_metacubex_http", "com_github_metacubex_jls_quic_go", "com_github_metacubex_jls_tls", "com_github_metacubex_kcp_go", "com_github_metacubex_mhurl", "com_github_metacubex_mihomo", "com_github_metacubex_mipstack", "com_github_metacubex_mlkem", "com_github_metacubex_nftables", "com_github_metacubex_quic_go", "com_github_metacubex_randv2", "com_github_metacubex_restls_client_go", "com_github_metacubex_sevenzip", "com_github_metacubex_sing", "com_github_metacubex_sing_mux", "com_github_metacubex_sing_quic", "com_github_metacubex_sing_shadowsocks", "com_github_metacubex_sing_shadowsocks2", "com_github_metacubex_sing_tun", "com_github_metacubex_sing_vmess", "com_github_metacubex_sing_wireguard", "com_github_metacubex_smux", "com_github_metacubex_ssh", "com_github_metacubex_tailscale", "com_github_metacubex_tfo_go", "com_github_metacubex_tls", "com_github_metacubex_utls", "com_github_metacubex_wireguard_go", "com_github_metacubex_zerotier_go", "com_github_miekg_dns", "com_github_mroth_weightedrand_v2", "com_github_openacid_low", "com_github_oschwald_maxminddb_golang", "com_github_rasky_go_lzo", "com_github_sagernet_netlink", "com_github_samber_lo", "com_github_sirupsen_logrus", "com_github_stretchr_testify", "com_github_tailscale_wireguard_go", "com_github_vernesong_leaves", "com_github_vmihailenco_msgpack_v5", "com_github_yosida95_uritemplate_v3", "com_gitlab_go_extension_aes_ccm", "com_tailscale", "in_gopkg_yaml_v3", "in_yaml_go_yaml_v3", "org_go4_netipx", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_sync", "org_golang_x_sys", "org_uber_go_automaxprocs")
+use_repo(
+    go_deps,
+    "com_github_bahlo_generic_list_go",
+    "com_github_coreos_go_iptables",
+    "com_github_dlclark_regexp2",
+    "com_github_easytier_easytier_easytier_go",
+    "com_github_enfein_mieru_v3",
+    "com_github_gobwas_ws",
+    "com_github_gofrs_uuid_v5",
+    "com_github_golang_snappy",
+    "com_github_insomniacslk_dhcp",
+    "com_github_klauspost_compress",
+    "com_github_mdlayher_netlink",
+    "com_github_metacubex_age",
+    "com_github_metacubex_amneziawg_go",
+    "com_github_metacubex_bart",
+    "com_github_metacubex_bbolt",
+    "com_github_metacubex_blake3",
+    "com_github_metacubex_chacha",
+    "com_github_metacubex_chi",
+    "com_github_metacubex_connect_ip_go",
+    "com_github_metacubex_cpu",
+    "com_github_metacubex_edwards25519",
+    "com_github_metacubex_fswatch",
+    "com_github_metacubex_gopacket",
+    "com_github_metacubex_http",
+    "com_github_metacubex_jls_quic_go",
+    "com_github_metacubex_jls_tls",
+    "com_github_metacubex_kcp_go",
+    "com_github_metacubex_mhurl",
+    "com_github_metacubex_mihomo",
+    "com_github_metacubex_mipstack",
+    "com_github_metacubex_mlkem",
+    "com_github_metacubex_nftables",
+    "com_github_metacubex_quic_go",
+    "com_github_metacubex_randv2",
+    "com_github_metacubex_restls_client_go",
+    "com_github_metacubex_sevenzip",
+    "com_github_metacubex_sing",
+    "com_github_metacubex_sing_mux",
+    "com_github_metacubex_sing_quic",
+    "com_github_metacubex_sing_shadowsocks",
+    "com_github_metacubex_sing_shadowsocks2",
+    "com_github_metacubex_sing_tun",
+    "com_github_metacubex_sing_vmess",
+    "com_github_metacubex_sing_wireguard",
+    "com_github_metacubex_smux",
+    "com_github_metacubex_ssh",
+    "com_github_metacubex_tailscale",
+    "com_github_metacubex_tfo_go",
+    "com_github_metacubex_tls",
+    "com_github_metacubex_utls",
+    "com_github_metacubex_wireguard_go",
+    "com_github_metacubex_zerotier_go",
+    "com_github_miekg_dns",
+    "com_github_mroth_weightedrand_v2",
+    "com_github_openacid_low",
+    "com_github_oschwald_maxminddb_golang",
+    "com_github_rasky_go_lzo",
+    "com_github_sagernet_netlink",
+    "com_github_samber_lo",
+    "com_github_sirupsen_logrus",
+    "com_github_stretchr_testify",
+    "com_github_tailscale_wireguard_go",
+    "com_github_vernesong_leaves",
+    "com_github_vmihailenco_msgpack_v5",
+    "com_github_yosida95_uritemplate_v3",
+    "com_gitlab_go_extension_aes_ccm",
+    "com_tailscale",
+    "in_gopkg_yaml_v3",
+    "in_yaml_go_yaml_v3",
+    "org_go4_netipx",
+    "org_golang_google_protobuf",
+    "org_golang_x_crypto",
+    "org_golang_x_exp",
+    "org_golang_x_net",
+    "org_golang_x_sync",
+    "org_golang_x_sys",
+    "org_uber_go_automaxprocs",
+)

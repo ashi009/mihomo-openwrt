@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
+load("//:tags.bzl", "MIHOMO_TAGS")
 
 go_library(
     name = "tailnet",
@@ -36,6 +37,10 @@ go_test(
     name = "tailnet_test",
     srcs = ["service_linux_test.go"],
     embed = [":tailnet"],
+    goarch = "arm64",
+    goos = "linux",
+    gotags = MIHOMO_TAGS,
+    pure = "on",
     tags = ["manual"],
     deps = [
         "@com_github_metacubex_mihomo//component/resolver",
