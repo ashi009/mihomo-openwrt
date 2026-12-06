@@ -20,8 +20,8 @@ cp -f "$mihomo_bin" "$work/mihomo"
 chmod 755 "$work/mihomo"
 strings "$work/mihomo" | grep -Eo '^(tailscale\.com|github\.com/[^/]+/[^/]+|gvisor\.dev)(/[A-Za-z0-9_-]+)*' | sort -u > "$work/runtime-deps.txt"
 
-bazel build --config=tailnet_test //native/component/tailnet:tailnet_test
-tailnet_bin=$(bazel cquery --config=tailnet_test --output=files //native/component/tailnet:tailnet_test)
+bazel build //native/component/tailnet:tailnet_test
+tailnet_bin=$(bazel cquery --output=files //native/component/tailnet:tailnet_test)
 cp -f "$tailnet_bin" "$work/native.test"
 chmod 755 "$work/native.test"
 
