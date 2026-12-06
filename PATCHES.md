@@ -1,6 +1,6 @@
 # Native patch series
 
-The native build applies 17 patches across four source trees. The entries below follow [source preparation order](scripts/prepare-native.sh). Numbering restarts in each directory. [Upstream pins](upstream.json)
+The native build applies 17 source patches across four upstream trees (plus 1 Bazel build-tooling patch for Gazelle), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Upstream pins](upstream.json) · [Root Go module sync](scripts/sync-go-mod.py)
 
 ## Mihomo
 
@@ -40,6 +40,10 @@ The build then copies the [native service and tailnet implementation](native/com
 3. [0003 · OpenWrt firewall ownership](patches/sing-tun/0003-package-firewall.patch) delegates fw4 zone permissions to the APK.
 4. [0004 · Persistent capture](patches/sing-tun/0004-persistent-capture.patch) retains the package-owned TUN and forward guard across service restarts. Chain replacement preserves DNS elements and their kernel expiry times. Uninstall removes the guard and TUN. A reboot clears the in-memory DNS state.
 
-After these four patches, the build copies the [native sing-tun source](native/sing-tun/). This is where `udp-bypass-destinations`, `udp-reject-outside-dns-bypass`, `dns-bypass-rules`, `FlushCaptureDNSDirect`, and the `inet4_route_exclude_static_set` interval set are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go) · [DNS sets](native/sing-tun/capture_dns_linux.go)
+After these four patches, Gazelle exposes the upstream root sources as `upstream_go_srcs` and [native/sing-tun/BUILD.bazel](native/sing-tun/BUILD.bazel) overlays the [native sing-tun source](native/sing-tun/). This is where `udp-bypass-destinations`, `udp-reject-outside-dns-bypass`, `dns-bypass-rules`, `FlushCaptureDNSDirect`, and the `inet4_route_exclude_static_set` interval set are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go) · [DNS sets](native/sing-tun/capture_dns_linux.go)
 
-[Jsonnet configuration](config/) · [Build](scripts/build-native.sh) · [Linux tests](tests/linux/run.sh) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)
+## Build Tooling
+
+1. [0001 · Apply patches before Gazelle](patches/gazelle/0001-apply-patches-before-gazelle.patch) updates `gazelle` `go_repository` so `patches` run before Gazelle generates `BUILD.bazel` files (while `patch_cmds` still run after).
+
+[Jsonnet configuration](config/) · [Build targets](BUILD.bazel) · [Bzlmod patch manifest](MODULE.bazel) · [Linux tests](tests/linux/run.sh) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)

@@ -1,4 +1,4 @@
-From ed2553cfe84c46193f3ff5fa557ddb10aa38e541 Mon Sep 17 00:00:00 2001
+From 36e319ee172eb8d6791f23233923502573f065fd Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 23:48:41 +0800
 Subject: [PATCH] sniffer: sniff overlapping redir-host mappings
@@ -28,7 +28,8 @@ diff --git a/component/resolver/enhancer.go b/component/resolver/enhancer.go
 index f00a13b..0482fa6 100644
 --- a/component/resolver/enhancer.go
 +++ b/component/resolver/enhancer.go
-@@ -71,4 +71,19 @@ func FindHostByIP(ip netip.Addr) (string, bool) {
+@@ -70,6 +70,21 @@ func FindHostByIP(ip netip.Addr) (string, bool) {
+ 	return "", false
  }
  
 +// LookupHostByIP also reports whether different live DNS answers share ip.
@@ -48,18 +49,22 @@ index f00a13b..0482fa6 100644
 +
  func FlushFakeIP() error {
  	if mapper := DefaultHostMapper; mapper != nil {
+ 		return mapper.FlushFakeIP()
 diff --git a/component/sniffer/dispatcher.go b/component/sniffer/dispatcher.go
 index 3f5180e..4fa24f6 100644
 --- a/component/sniffer/dispatcher.go
 +++ b/component/sniffer/dispatcher.go
-@@ -65,5 +65,5 @@ func (sd *Dispatcher) shouldOverride(metadata *C.Metadata) bool {
+@@ -64,7 +64,7 @@ func (sd *Dispatcher) shouldOverride(metadata *C.Metadata) bool {
+ 	if metadata.Host == "" && sd.parsePureIp {
  		return true
  	}
 -	if metadata.DNSMode == C.DNSMapping && sd.forceDnsMapping {
 +	if metadata.DNSMode == C.DNSMapping && (sd.forceDnsMapping || metadata.DNSCollision) {
  		return true
  	}
-@@ -135,5 +135,6 @@ func (sd *Dispatcher) TCPSniff(conn *N.BufferedConn, metadata *C.Metadata) bool
+ 	return sd.forceSniff(metadata)
+@@ -134,7 +134,8 @@ func (sd *Dispatcher) TCPSniff(conn *N.BufferedConn, metadata *C.Metadata) bool
+ 		if !inWhitelist {
  			return false
  		}
 -		forceSniffer := sd.forceSniff(metadata)
@@ -67,7 +72,9 @@ index 3f5180e..4fa24f6 100644
 +		forceSniffer := metadata.DNSCollision || sd.forceSniff(metadata)
  
  		dst := metadata.AddrPort()
-@@ -310,12 +311,13 @@ func (sd *Dispatcher) cacheSniffFailed(metadata *C.Metadata) {
+ 		if !forceSniffer {
+@@ -309,14 +310,15 @@ func (sd *Dispatcher) cacheSniffFailed(metadata *C.Metadata) {
+ }
  
  type Config struct {
 -	Enable          bool
@@ -89,17 +96,21 @@ index 3f5180e..4fa24f6 100644
 +	ParsePureIp       bool
  }
  
+ func NewDispatcher(snifferConfig *Config) (*Dispatcher, error) {
 diff --git a/config/config.go b/config/config.go
-index a993c15..94108f9 100644
+index f252a26..1e1bf72 100644
 --- a/config/config.go
 +++ b/config/config.go
-@@ -163,4 +163,5 @@ type DNS struct {
+@@ -167,6 +167,7 @@ type DNS struct {
+ 	DefaultNameserver     []dns.NameServer
  	CacheAlgorithm        string
  	CacheMaxSize          int
 +	SniffDNSCollision     bool
  	FakeIPRange           netip.Prefix
  	FakeIPPool            *fakeip.Pool
-@@ -376,14 +377,15 @@ type RawGeoXUrl struct {
+ 	FakeIPRange6          netip.Prefix
+@@ -380,16 +381,17 @@ type RawGeoXUrl struct {
+ }
  
  type RawSniffer struct {
 -	Enable          bool     `yaml:"enable" json:"enable"`
@@ -125,13 +136,17 @@ index a993c15..94108f9 100644
 +	ParsePureIp       bool     `yaml:"parse-pure-ip" json:"parse-pure-ip"`
  
  	Sniff map[string]RawSniffingConfig `yaml:"sniff" json:"sniff"`
-@@ -751,4 +753,5 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ }
+@@ -762,6 +764,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	if err != nil {
  		return nil, err
  	}
 +	dnsCfg.SniffDNSCollision = config.Sniffer.Enable && config.Sniffer.SniffDNSCollision
  
  	elapsedTime := time.Since(startTime) / time.Millisecond                     // duration in ms
-@@ -1777,7 +1780,8 @@ func parseTuicServer(rawTuic RawTuicServer, general *General) error {
+ 	log.Infoln("Initial configuration complete, total time: %dms", elapsedTime) //Segment finished in xxm
+@@ -1792,9 +1795,10 @@ func parseTuicServer(rawTuic RawTuicServer, general *General) error {
+ 
  func parseSniffer(snifferRaw RawSniffer, ruleProviders map[string]P.RuleProvider) (*sniffer.Config, error) {
  	snifferConfig := &sniffer.Config{
 -		Enable:          snifferRaw.Enable,
@@ -143,16 +158,19 @@ index a993c15..94108f9 100644
 +		ParsePureIp:       snifferRaw.ParsePureIp,
  	}
  	loadSniffer := make(map[snifferTypes.Type]sniffer.SnifferConfig)
+ 
 diff --git a/constant/metadata.go b/constant/metadata.go
-index 76d1e0e..3f23d2e 100644
+index 7c9751b..eeea762 100644
 --- a/constant/metadata.go
 +++ b/constant/metadata.go
-@@ -205,4 +205,5 @@ type Metadata struct {
- 	RematchName  string     `json:"rematchName"`
- 	Host         string     `json:"host"`
+@@ -204,6 +204,7 @@ type Metadata struct {
+ 	InUser         string     `json:"inboundUser"`
+ 	RematchName    string     `json:"rematchName"`
+ 	Host           string     `json:"host"`
 +	DNSCollision bool       `json:"-"`
- 	DNSMode      DNSMode    `json:"dnsMode"`
- 	Uid          uint32     `json:"uid"`
+ 	DNSMode        DNSMode    `json:"dnsMode"`
+ 	Uid            uint32     `json:"uid"`
+ 	Process        string     `json:"process"`
 diff --git a/dns/collision.go b/dns/collision.go
 new file mode 100644
 index 0000000..95e0f6b
@@ -252,10 +270,11 @@ index 0000000..f17fc40
 +	check(30, "", false)
 +}
 diff --git a/dns/enhancer.go b/dns/enhancer.go
-index ab097a0..1846963 100644
+index 9cf3e19..eadebf0 100644
 --- a/dns/enhancer.go
 +++ b/dns/enhancer.go
-@@ -3,5 +3,7 @@ package dns
+@@ -2,7 +2,9 @@ package dns
+ 
  import (
  	"errors"
 +	"math"
@@ -263,14 +282,18 @@ index ab097a0..1846963 100644
 +	"time"
  
  	"github.com/metacubex/mihomo/common/lru"
-@@ -11,4 +13,6 @@ import (
+ 	"github.com/metacubex/mihomo/component/fakeip"
+@@ -10,6 +12,8 @@ import (
+ )
  
  type ResolverEnhancer struct {
 +	names *dnsNameCache
 +
- 	ipv6                 bool
- 	mode                 C.DNSMode
-@@ -90,8 +94,12 @@ func (h *ResolverEnhancer) IsFakeBroadcastIP(ip netip.Addr) bool {
+ 	ipv6          bool
+ 	mode          C.DNSMode
+ 	fakeIPPool    *fakeip.Pool
+@@ -88,29 +92,42 @@ func (h *ResolverEnhancer) IsFakeBroadcastIP(ip netip.Addr) bool {
+ 	return false
  }
  
 -func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
@@ -285,21 +308,22 @@ index ab097a0..1846963 100644
 +			return host, false
  		}
  	}
-@@ -99,5 +107,5 @@ func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
+ 
  	if pool6 := h.fakeIPPool6; pool6 != nil {
  		if host, existed := pool6.LookBack(ip); existed {
 -			return host, true
 +			return host, false
  		}
  	}
-@@ -105,5 +113,5 @@ func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
+ 
  	if mapping := h.mapping; mapping != nil {
  		if host, existed := h.mapping.Get(ip); existed {
 -			return host, true
 +			return host, false
  		}
  	}
-@@ -112,5 +120,14 @@ func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
+ 
+ 	return "", false
  }
  
 +func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
@@ -314,7 +338,9 @@ index ab097a0..1846963 100644
 +	}
  	if mapping := h.mapping; mapping != nil {
  		h.mapping.Set(ip, host)
-@@ -137,4 +154,7 @@ func (h *ResolverEnhancer) FlushFakeIP() error {
+ 	}
+@@ -135,6 +152,9 @@ func (h *ResolverEnhancer) FlushFakeIP() error {
+ }
  
  func (h *ResolverEnhancer) PatchFrom(o *ResolverEnhancer) {
 +	if h.names != nil && o.names != nil {
@@ -322,14 +348,18 @@ index ab097a0..1846963 100644
 +	}
  	if h.mapping != nil && o.mapping != nil {
  		o.mapping.CloneTo(h.mapping)
-@@ -161,4 +181,6 @@ func (h *ResolverEnhancer) StoreFakePoolState() {
+ 	}
+@@ -159,6 +179,8 @@ func (h *ResolverEnhancer) StoreFakePoolState() {
+ }
  
  type EnhancerConfig struct {
 +	SniffDNSCollision bool
 +
- 	IPv6                 bool
- 	EnhancedMode         C.DNSMode
-@@ -189,5 +211,9 @@ func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
+ 	IPv6          bool
+ 	EnhancedMode  C.DNSMode
+ 	FakeIPPool    *fakeip.Pool
+@@ -185,7 +207,11 @@ func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
+ 		if e.fakeIPTTL < 1 {
  			e.fakeIPTTL = 1
  		}
 -		e.mapping = lru.New(lru.WithSize[netip.Addr, string](4096))
@@ -340,11 +370,13 @@ index ab097a0..1846963 100644
 +		}
  	}
  
+ 	return e
 diff --git a/dns/middleware.go b/dns/middleware.go
-index cdf95c8..7bbb5b9 100644
+index fa6cb68..82ed1a1 100644
 --- a/dns/middleware.go
 +++ b/dns/middleware.go
-@@ -99,4 +99,7 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
+@@ -98,6 +98,9 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
+ 
  func withMapping(mapping *lru.LruCache[netip.Addr, string]) middleware {
  	return func(next handler) handler {
 +		if mapping == nil {
@@ -352,17 +384,21 @@ index cdf95c8..7bbb5b9 100644
 +		}
  		return func(ctx *icontext.DNSContext, r *D.Msg) (*D.Msg, error) {
  			q := r.Question[0]
+ 
 diff --git a/dns/service.go b/dns/service.go
 index 03837bf..f81ed95 100644
 --- a/dns/service.go
 +++ b/dns/service.go
-@@ -4,4 +4,5 @@ import (
+@@ -3,6 +3,7 @@ package dns
+ import (
  	"context"
  	"errors"
 +	"net/netip"
  	"strings"
  
-@@ -69,4 +70,12 @@ var _ resolver.Service = (*Service)(nil)
+ 	"github.com/metacubex/mihomo/component/resolver"
+@@ -68,5 +69,13 @@ func (s *Service) observer(q D.Question) answerObserver {
+ var _ resolver.Service = (*Service)(nil)
  
  func NewService(resolver resolver.Resolver, mapper *ResolverEnhancer) *Service {
 -	return &Service{handler: newHandler(resolver, mapper)}
@@ -377,10 +413,11 @@ index 03837bf..f81ed95 100644
 +	return s
  }
 diff --git a/docs/config.yaml b/docs/config.yaml
-index 66c7be6..847c46a 100644
+index 944e570..3f6e904 100644
 --- a/docs/config.yaml
 +++ b/docs/config.yaml
-@@ -204,4 +204,7 @@ sniffer:
+@@ -203,6 +203,9 @@ sniffer:
+   ## 对 redir-host 类型识别的流量进行强制嗅探
    ## 如：Tun、Redir 和 TProxy 并 DNS 为 redir-host 皆属于
    # force-dns-mapping: false
 +  ## redir-host 下，多个域名的 DNS 应答在 TTL 内共用同一 IP 时触发嗅探。
@@ -388,22 +425,26 @@ index 66c7be6..847c46a 100644
 +  # sniff-dns-collision: false
    ## 对所有未获取到域名的流量进行强制嗅探
    # parse-pure-ip: false
+   # 是否使用嗅探结果作为实际访问，默认 true
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 9c32b49..750af2d 100644
+index 8b64e4f..908a119 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -266,4 +266,6 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
+@@ -270,6 +270,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
+ 		CacheMaxSize:         c.CacheMaxSize,
  	})
  	m := dns.NewEnhancer(dns.EnhancerConfig{
 +		SniffDNSCollision: c.SniffDNSCollision,
 +
- 		IPv6:                 ipv6,
- 		EnhancedMode:         c.EnhancedMode,
+ 		IPv6:          ipv6,
+ 		EnhancedMode:  c.EnhancedMode,
+ 		FakeIPPool:    c.FakeIPPool,
 diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
-index 9821fe5..0585856 100644
+index b87b7b2..5cc1cb7 100644
 --- a/tunnel/tunnel.go
 +++ b/tunnel/tunnel.go
-@@ -297,6 +297,7 @@ func preHandleMetadata(metadata *C.Metadata) error {
+@@ -292,8 +292,9 @@ func needLookupIP(metadata *C.Metadata) bool {
+ func preHandleMetadata(metadata *C.Metadata) error {
  	// preprocess enhanced-mode metadata
  	if needLookupIP(metadata) {
 -		host, exist := resolver.FindHostByIP(metadata.DstIP)
@@ -413,3 +454,7 @@ index 9821fe5..0585856 100644
 +			metadata.DNSCollision = collision
  			metadata.Host = host
  			metadata.DNSMode = C.DNSMapping
+ 			if resolver.IsFakeIP(metadata.DstIP) {
+-- 
+2.51.0
+
