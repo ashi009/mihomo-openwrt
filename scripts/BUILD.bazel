@@ -1,0 +1,4 @@
+exports_files([
+    "provision-tailnet.py",
+    "update-upstream.py",
+])

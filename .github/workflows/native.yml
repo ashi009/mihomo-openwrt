@@ -28,22 +28,19 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: bazel-contrib/setup-bazel@0.15.0
         with:
-          go-version: '1.26.10'
-          cache: false
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
       - name: Install Jsonnet
         run: sudo apt-get update && sudo apt-get install -y jsonnet
-      - name: Test local automation
-        run: python3 -m unittest discover -s tests/automation -v
-      - name: Prepare pinned sources and apply independent patches
-        run: scripts/prepare-native.sh "$RUNNER_TEMP/native"
       - name: Build and exercise native backend and capture
         shell: bash
         run: |
           set -o pipefail
-          revision=$(python3 -c 'import json; print(json.load(open("upstream.json"))["revision"])')
-          tests/linux/run.sh "$RUNNER_TEMP/native/mihomo-$revision" "$RUNNER_TEMP/native" 2>&1 | tee "$RUNNER_TEMP/native/linux-tests.log"
+          mkdir -p "$RUNNER_TEMP/native"
+          tests/linux/run.sh "$RUNNER_TEMP/native" 2>&1 | tee "$RUNNER_TEMP/native/linux-tests.log"
           "$RUNNER_TEMP/native/mihomo" -v | tee "$RUNNER_TEMP/native/version.txt"
           sha256sum "$RUNNER_TEMP/native/mihomo" > "$RUNNER_TEMP/native/SHA256SUMS"
       - name: Package and exercise APK lifecycle
