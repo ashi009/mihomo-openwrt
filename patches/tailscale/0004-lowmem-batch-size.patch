@@ -1,0 +1,10 @@
+diff --git a/net/batching/conn_linux.go b/net/batching/conn_linux.go
+index a000000..b000000 100644
+--- a/net/batching/conn_linux.go
++++ b/net/batching/conn_linux.go
+@@ -689,4 +689,4 @@ func MinControlMessageSize() int {
+ 	return controlMessageSize
+ }
+ 
+-const IdealBatchSize = 128
++const IdealBatchSize = 64

@@ -18,5 +18,6 @@ for patch_file in "$repo"/patches/mihomo/*.patch; do git -C "$src" apply "$patch
 cp -R "$repo/native/component/." "$src/component/"
 cd "$src"
 "$repo/scripts/prepare-tailscale.sh" "$src" "$work/tailscale"
+"$repo/scripts/prepare-wireguard.sh" "$src" "$work/wireguard"
 "$repo/scripts/prepare-sing-tun.sh" "$src" "$work/sing-tun"
 printf '%s\n' "$src"
