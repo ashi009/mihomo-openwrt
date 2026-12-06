@@ -7,7 +7,7 @@ load(":tags.bzl", "NATIVE_TAGS")
 # gazelle:exclude experiments
 
 exports_files([
-    "upstream.json",
+    "MODULE.bazel",
     "go.mod",
     "go.sum",
 ])

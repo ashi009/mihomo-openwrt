@@ -1,6 +1,6 @@
 # Native patch series
 
-The native build applies 17 source patches across four upstream trees (plus 1 Bazel build-tooling patch for Gazelle), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Upstream pins](upstream.json) · [Root Go module sync](scripts/sync-go-mod.py)
+The native build applies 17 source patches across four upstream trees (plus 1 Bazel build-tooling patch for Gazelle), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod) · [Root Go module sync](scripts/sync-go-mod.py)
 
 ## Mihomo
 
