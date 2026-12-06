@@ -1,4 +1,4 @@
-//go:build linux && with_gvisor
+//go:build linux && !ts_omit_netstack
 
 package tailnet
 

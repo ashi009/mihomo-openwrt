@@ -1,26 +1,29 @@
 #!/bin/sh
 set -eu
 repo=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-src=${1:?usage: tests/linux/run.sh PREPARED_SOURCE WORK_DIRECTORY}
-work=${2:?work directory required}
+work=${1:?usage: tests/linux/run.sh WORK_DIRECTORY}
 mkdir -p "$work"
+work=$(CDPATH= cd -- "$work" && pwd)
+
 jsonnet -J "$repo/config" "$repo/tests/linux/config.jsonnet" > "$work/config.json"
 jsonnet -J "$repo/config" "$repo/tests/linux/capture.jsonnet" > "$work/capture.json"
-"$repo/scripts/build-native.sh" "$src" "$work/mihomo"
-cd "$src"
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go list -mod=mod -deps -tags "$(paste -sd, "$repo/scripts/native-tags")" . > "$work/runtime-deps.txt"
-grep -qx 'tailscale.com/feature/portmapper' "$work/runtime-deps.txt" || {
-    echo 'native build is missing Tailscale port mapping support' >&2
-    exit 1
-}
-if grep -E '(^|/)gvisor(/|$)|^github.com/metacubex/tailscale(/|$)|^tailscale.com/(tsnet|wgengine/netstack)$' "$work/runtime-deps.txt"; then
-    echo 'unexpected userspace stack or fork in the native dependency graph' >&2
-    exit 1
-fi
-go test -mod=mod ./dns -run '^(TestAddressAnswerTTLs|TestDNSNames|TestCapturePublisherCaptureWins)$' -count=1
-go test -mod=mod ./tunnel -run '^TestMatchDomainDirect$' -count=1
-go test -mod=mod tailscale.com/net/dnscache -run TestResolverLookupHook -count=1
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -mod=mod -tags with_gvisor,no_tailscale -c ./component/tailnet -o "$work/native.test"
+
+cd "$repo"
+bazel test //tests:no_gvisor_test //tests/automation:all
+bazel test @com_github_metacubex_mihomo//dns:dns_test --test_filter='^(TestAddressAnswerTTLs|TestDNSNames|TestCapturePublisherCaptureWins)$'
+bazel test @com_github_metacubex_mihomo//tunnel:tunnel_test --test_filter='^TestMatchDomainDirect$'
+bazel test @com_tailscale//net/dnscache:dnscache_test --test_filter='^TestResolverLookupHook$'
+
+bazel build //:mihomo_linux_arm64
+mihomo_bin=$(bazel cquery --output=files //:mihomo_linux_arm64)
+cp -f "$mihomo_bin" "$work/mihomo"
+chmod 755 "$work/mihomo"
+strings "$work/mihomo" | grep -Eo '^(tailscale\.com|github\.com/[^/]+/[^/]+|gvisor\.dev)(/[A-Za-z0-9_-]+)*' | sort -u > "$work/runtime-deps.txt"
+
+bazel build --config=tailnet_test //native/component/tailnet:tailnet_test
+tailnet_bin=$(bazel cquery --config=tailnet_test --output=files //native/component/tailnet:tailnet_test)
+cp -f "$tailnet_bin" "$work/native.test"
+chmod 755 "$work/native.test"
 
 docker build -t mihomo-native-test:local "$repo/tests/linux"
 docker run --rm --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 -v "$work:/test:ro" mihomo-native-test:local sh -c 'ip addr add 192.0.2.1/24 dev lo; /test/native.test -test.v -test.timeout=90s'

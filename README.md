@@ -81,8 +81,11 @@ python3 scripts/provision-tailnet.py provision.json secrets/tailnet.key
 
 ## 开发与更新
 
-[PATCHES.md](PATCHES.md) 索引上游版本、独立补丁、构建与 Linux 测试入口；
-补丁的原因和来源保留在各自文件头。构建标签由 [native-tags](scripts/native-tags) 管理。
+[PATCHES.md](PATCHES.md) 索引上游版本、独立补丁、Bazel 构建与 Linux 测试入口；
+补丁的原因和来源保留在各自文件头。构建与打补丁流程由 [MODULE.bazel](MODULE.bazel) 与
+[.bazelrc](.bazelrc) 声明，通过 `bazel build //:mihomo_linux_arm64` 构建，并由
+`bazel test //tests:no_gvisor_test //tests/automation:all` 执行本地校验。升级 [upstream.json](upstream.json) 后
+可运行 [sync-go-mod.py](scripts/sync-go-mod.py) 刷新根 `go.mod` 与 `go.sum`。
 二进制从 overlay 直接执行，避免将完整核心解压并常驻 tmpfs。
 
 [上游更新 workflow](.github/workflows/upstream.yml) 按需触发，生成含 changelog 的 PR，
