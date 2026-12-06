@@ -6,6 +6,7 @@
     "github.com/metacubex/sing-tun": "v0.4.29"
   },
   "native_dependencies": {
+    "github.com/tailscale/wireguard-go": "v0.0.0-20260715223240-2e01ba5b00f0",
     "tailscale.com": "v1.102.3"
   }
 }

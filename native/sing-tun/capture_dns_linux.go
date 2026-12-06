@@ -48,3 +48,11 @@ func UpdateCaptureDNS(tableName string, ttls map[netip.Addr]uint32, direct bool)
 	}
 	return nft.Flush()
 }
+
+// FlushCaptureDNSDirect clears cached direct-bypass IPs after a dynamic selector change.
+func FlushCaptureDNSDirect(tableName string) error {
+	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
+	nft := &nftables.Conn{}
+	nft.FlushSet(captureDNSSet(table, dnsDirectSet))
+	return nft.Flush()
+}
