@@ -5,8 +5,6 @@ capture() + {
     'udp-bypass-destinations': [{prefix: '198.51.100.4/32', port: 8080}],
   } },
   'external-controller': '0.0.0.0:19090',
-  'mixed-port': 7890,
-  'allow-lan': true,
   'log-level': 'debug',
   hosts: {
     'probe.test': '192.0.2.42',

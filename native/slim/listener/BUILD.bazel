@@ -1,0 +1,14 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "listener",
+    srcs = ["listener.go"],
+    importpath = "github.com/metacubex/mihomo/listener",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_metacubex_mihomo//constant",
+        "@com_github_metacubex_mihomo//listener/config",
+        "@com_github_metacubex_mihomo//listener/sing_tun",
+        "@com_github_metacubex_mihomo//log",
+    ],
+)
