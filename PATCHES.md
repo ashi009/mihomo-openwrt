@@ -1,6 +1,6 @@
 # Native patch series
 
-The native build applies 18 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod) · [Root Go module sync](scripts/sync-go-mod.py)
+The native build applies 19 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod)
 
 ## Mihomo
 
@@ -19,7 +19,7 @@ The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://
 | [0004 · Service lifecycle](patches/mihomo/0004-service-lifecycle.patch) | Supervise native startup and service ownership. |
 | [0005 · DNS capture decisions](patches/mihomo/0005-dns-publish-real-ip-capture-decisions.patch) | Publish real IPv4 decisions to timed nftables sets before replying to LAN clients. Depends on portable 0001 and the native sing-tun code. Portable 0002 is optional. |
 | [0006 · Rule-driven DNS bypass](patches/mihomo/0006-rule-driven-dns-bypass.patch) | Evaluate `tunnel.MatchDomainDirect` for `dns-bypass-rules`, enforce Capture-Wins DNS publication, and flush resolver/`@dns4_direct` (`FlushCaptureDNSDirect`) on dynamic `Selector` switches. |
-| [0007 · Slim filegroups](patches/mihomo/0007-slim-filegroups.patch) | Export `# keep` `filegroup` targets for `adapter/BUILD.bazel` and `adapter/outbound/BUILD.bazel` before Gazelle runs. |
+| [0007 · Slim profile](patches/mihomo/0007-slim.patch) | Add `slim_*.go` replacements and `# gazelle:exclude` directives for `adapter`, `adapter/outbound`, `listener`, `listener/tproxy`, `rules/bundle`, `transport/jls`, and `transport/restls` so Gazelle auto-generates minimal `deps` without editing upstream `.go` files. |
 
 The build then copies the [native service and tailnet implementation](native/component/) into Mihomo.
 
@@ -40,15 +40,14 @@ The build then copies the [native service and tailnet implementation](native/com
 2. [0002 · Provider exclusions](patches/sing-tun/0002-capture-provider-exclusions.patch) checks provider-backed destination exclusions before restoring capture marks.
 3. [0003 · OpenWrt firewall ownership](patches/sing-tun/0003-package-firewall.patch) delegates fw4 zone permissions to the APK.
 4. [0004 · Persistent capture](patches/sing-tun/0004-persistent-capture.patch) retains the package-owned TUN and forward guard across service restarts. Chain replacement preserves DNS elements and their kernel expiry times. Uninstall removes the guard and TUN. A reboot clears the in-memory DNS state.
+5. [0005 · Native capture and slim MIPStack](patches/sing-tun/0005-native-capture.patch) adds `capture-policy` validation/nftables rules, `dns4_direct`/`dns4_capture` updates, `interface_prefixes.go`, and the `slim_mipstack_stub.go` replacement (with `stack_mipstack*.go` excluded via `gazelle_override`).
 
-After these four patches, Gazelle exposes the upstream root sources as `upstream_go_srcs` (excluding `stack_mipstack*.go`) and [native/sing-tun/BUILD.bazel](native/sing-tun/BUILD.bazel) overlays the [native sing-tun source](native/sing-tun/), including the MIPStack stub. This is where `udp-bypass-destinations`, `udp-reject-outside-dns-bypass`, `dns-bypass-rules`, `FlushCaptureDNSDirect`, and the `inet4_route_exclude_static_set` interval set are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go) · [DNS sets](native/sing-tun/capture_dns_linux.go)
+## Slim profile scope
 
-## Zero-patch Bazel slim overlays
-
-Without modifying upstream Go sources, [MODULE.bazel](MODULE.bazel) routes selected Mihomo packages via `gazelle:resolve` and [patches/mihomo/0007-slim-filegroups.patch](patches/mihomo/0007-slim-filegroups.patch) (`# keep` `filegroup` exports) to [native/slim/](native/slim/):
-- `native/slim/adapter` & `native/slim/outbound`: retain `ss`, `ssr`, `vless`, `trojan`, `hysteria2`, `socks5`, `http`, `direct`, `dns`, `reject`, and `rematch` (with `smux`), omitting unused outbounds (`wireguard`, `amneziawg`, `mieru`, `openvpn`, `ssh`, `tuic`, `vmess`, `anytls`, `shadowquic`, `masque`, `sudoku`, `snell`, `hysteria`, `gost-relay`, `trusttunnel`, `tailscale`, `zerotier`, `easytier`).
-- `native/slim/listener` & `native/slim/tproxy`: keep only the `tun` adapter (`sing_tun`) and `PatchInboundListeners`, omitting standalone proxy/TProxy/Redir/Mixed/Tunnel/Server inbound listeners and `go-iptables`.
-- `native/slim/bundle`, `native/slim/jls`, `native/slim/restls`: stub out `sevenzip` bundles, JLS, and Restls.
+`0007-slim.patch` and `0005-native-capture.patch` prune unused features directly inside the patched upstream trees via `# gazelle:exclude` + `slim_*.go` so Gazelle maintains all `deps` automatically:
+- `adapter` & `adapter/outbound`: retain `ss`, `ssr`, `vless`, `trojan`, `hysteria2`, `socks5`, `http`, `direct`, `dns`, `reject`, and `rematch` (with `smux`), omitting unused outbounds (`wireguard`, `amneziawg`, `mieru`, `openvpn`, `ssh`, `tuic`, `vmess`, `anytls`, `shadowquic`, `masque`, `sudoku`, `snell`, `hysteria`, `gost-relay`, `trusttunnel`, `tailscale`, `zerotier`, `easytier`).
+- `listener` & `listener/tproxy`: keep only the `tun` adapter (`sing_tun`) and `PatchInboundListeners`, omitting standalone proxy/TProxy/Redir/Mixed/Tunnel/Server inbound listeners and `go-iptables`.
+- `rules/bundle`, `transport/jls`, `transport/restls`, `sing-tun`: stub out `sevenzip` bundles, JLS, Restls, and `MIPStack` (system TUN only).
 
 ## Build Tooling
 
