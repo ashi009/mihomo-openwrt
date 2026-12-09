@@ -1,5 +1,5 @@
 module(
-    name = "mihomo_nogvisor",
+    name = "mihomo_openwrt",
     version = "0.1.0",
 )
 
