@@ -40,7 +40,14 @@ The build then copies the [native service and tailnet implementation](native/com
 3. [0003 · OpenWrt firewall ownership](patches/sing-tun/0003-package-firewall.patch) delegates fw4 zone permissions to the APK.
 4. [0004 · Persistent capture](patches/sing-tun/0004-persistent-capture.patch) retains the package-owned TUN and forward guard across service restarts. Chain replacement preserves DNS elements and their kernel expiry times. Uninstall removes the guard and TUN. A reboot clears the in-memory DNS state.
 
-After these four patches, Gazelle exposes the upstream root sources as `upstream_go_srcs` and [native/sing-tun/BUILD.bazel](native/sing-tun/BUILD.bazel) overlays the [native sing-tun source](native/sing-tun/). This is where `udp-bypass-destinations`, `udp-reject-outside-dns-bypass`, `dns-bypass-rules`, `FlushCaptureDNSDirect`, and the `inet4_route_exclude_static_set` interval set are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go) · [DNS sets](native/sing-tun/capture_dns_linux.go)
+After these four patches, Gazelle exposes the upstream root sources as `upstream_go_srcs` (excluding `stack_mipstack*.go`) and [native/sing-tun/BUILD.bazel](native/sing-tun/BUILD.bazel) overlays the [native sing-tun source](native/sing-tun/), including the MIPStack stub. This is where `udp-bypass-destinations`, `udp-reject-outside-dns-bypass`, `dns-bypass-rules`, `FlushCaptureDNSDirect`, and the `inet4_route_exclude_static_set` interval set are implemented. The first bypasses capture and rejection by IPv4 prefix and optional UDP port. The second rejects configured UDP ports outside the live DNS bypass set with ICMP port-unreachable. Mihomo installs both as part of the capture policy transaction. [Config fields](native/sing-tun/capture_policy.go) · [Linux rules](native/sing-tun/capture_policy_linux.go) · [DNS sets](native/sing-tun/capture_dns_linux.go)
+
+## Zero-patch Bazel slim overlays
+
+Without adding upstream patches, [MODULE.bazel](MODULE.bazel) routes selected Mihomo packages via `gazelle:resolve` and `patch_cmds` `filegroup` exports to [native/slim/](native/slim/):
+- `native/slim/adapter` & `native/slim/outbound`: retain `ss`, `ssr`, `vless`, `trojan`, `hysteria2`, `socks5`, `http`, `direct`, `dns`, `reject`, and `rematch` (with `smux`), omitting unused outbounds (`wireguard`, `amneziawg`, `mieru`, `openvpn`, `ssh`, `tuic`, `vmess`, `anytls`, `shadowquic`, `masque`, `sudoku`, `snell`, `hysteria`, `gost-relay`, `trusttunnel`, `tailscale`, `zerotier`, `easytier`).
+- `native/slim/listener` & `native/slim/tproxy`: keep only the `tun` adapter (`sing_tun`) and `PatchInboundListeners`, omitting standalone proxy/TProxy/Redir/Mixed/Tunnel/Server inbound listeners and `go-iptables`.
+- `native/slim/bundle`, `native/slim/jls`, `native/slim/restls`: stub out `sevenzip` bundles, JLS, and Restls.
 
 ## Build Tooling
 

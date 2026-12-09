@@ -67,6 +67,10 @@ TAILSCALE_OMIT_TAGS = [
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_mod = "//:go.mod")
 go_deps.archive_override(
+    patch_cmds = [
+        "printf '\\nfilegroup(name = \"adapter_go_srcs\", srcs = [\"adapter.go\"], visibility = [\"//visibility:public\"])\\n' >> adapter/BUILD.bazel",
+        "printf '\\nfilegroup(name = \"slim_go_srcs\", srcs = [\"base.go\", \"direct.go\", \"dns.go\", \"ech.go\", \"http.go\", \"hysteria2.go\", \"jls.go\", \"reality.go\", \"reject.go\", \"rematch.go\", \"restls.go\", \"shadowsocks.go\", \"shadowsocksr.go\", \"shadowtls.go\", \"singmux.go\", \"socks5.go\", \"tlsmirror.go\", \"trojan.go\", \"util.go\", \"vless.go\"], visibility = [\"//visibility:public\"])\\n' >> adapter/outbound/BUILD.bazel",
+    ],
     patch_strip = 1,
     patches = [
         "//patches:mihomo-portable/0001-observe-address-answer-ttls.patch",
@@ -85,7 +89,7 @@ go_deps.archive_override(
 )
 go_deps.module_override(
     patch_cmds = [
-        "printf '\\nfilegroup(name = \"upstream_go_srcs\", srcs = glob([\"*.go\"], exclude = [\"*_test.go\"]), visibility = [\"//visibility:public\"])\\n' >> BUILD.bazel",
+        "printf '\\nfilegroup(name = \"upstream_go_srcs\", srcs = glob([\"*.go\"], exclude = [\"*_test.go\", \"stack_mipstack*.go\"]), visibility = [\"//visibility:public\"])\\n' >> BUILD.bazel",
     ],
     patch_strip = 1,
     patches = [
@@ -118,8 +122,15 @@ go_deps.gazelle_override(
         "gazelle:build_tags " + ",".join(MIHOMO_TAGS),
         "gazelle:proto disable",
         "gazelle:go_visibility @@//:__pkg__",
+        "gazelle:resolve go github.com/metacubex/mihomo/adapter @@//native/slim/adapter",
+        "gazelle:resolve go github.com/metacubex/mihomo/adapter/outbound @@//native/slim/outbound",
         "gazelle:resolve go github.com/metacubex/mihomo/component/native @@//native/component/native",
         "gazelle:resolve go github.com/metacubex/mihomo/component/tailnet @@//native/component/tailnet",
+        "gazelle:resolve go github.com/metacubex/mihomo/listener @@//native/slim/listener",
+        "gazelle:resolve go github.com/metacubex/mihomo/listener/tproxy @@//native/slim/tproxy",
+        "gazelle:resolve go github.com/metacubex/mihomo/rules/bundle @@//native/slim/bundle",
+        "gazelle:resolve go github.com/metacubex/mihomo/transport/jls @@//native/slim/jls",
+        "gazelle:resolve go github.com/metacubex/mihomo/transport/restls @@//native/slim/restls",
         "gazelle:resolve go github.com/metacubex/sing-tun @@//native/sing-tun",
     ],
     path = "github.com/metacubex/mihomo",
