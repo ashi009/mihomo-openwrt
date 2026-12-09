@@ -37,8 +37,8 @@ done
 apk mkpkg --compat 3.0.0 --compression deflate:9 \
     --info name:mihomo-native --info "version:$version" --info "arch:$arch" \
     --info 'description:Mihomo with native Tailscale subnet routing and scoped interception' \
-    --info license:GPL-3.0-or-later --info origin:mihomo-nogvisor \
-    --info url:https://github.com/ashi009/mihomo-nogvisor \
+    --info license:GPL-3.0-or-later --info origin:mihomo-openwrt \
+    --info url:https://github.com/ashi009/mihomo-openwrt \
     --info "repo-commit:$revision" --info "build-time:$epoch" \
     --info 'depends:busybox uci procd kmod-tun nftables firewall4 ip-full ca-bundle !mihomo !tailscale' \
     "$@" --files /stage --output "/out/mihomo-native-$version.apk"

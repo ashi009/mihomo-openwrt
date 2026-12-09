@@ -203,7 +203,7 @@ def main():
         patch_paths = mihomo_patch_paths(args.root)
         updated, report_path, report, body, branch = render(
             pin, head, summary, commits, upstream_go_mod, patch_paths,
-            os.environ.get('GITHUB_REPOSITORY', 'ashi009/mihomo-nogvisor'),
+            os.environ.get('GITHUB_REPOSITORY', 'ashi009/mihomo-openwrt'),
         )
         new_sha256 = archive_sha256(repo, head['sha'])
         new_module, new_gomod = update_module_and_gomod(
