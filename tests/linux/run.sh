@@ -9,7 +9,7 @@ jsonnet -J "$repo/config" "$repo/tests/linux/config.jsonnet" > "$work/config.jso
 jsonnet -J "$repo/config" "$repo/tests/linux/capture.jsonnet" > "$work/capture.json"
 
 cd "$repo"
-bazel test //tests:no_gvisor_test //tests/automation:all
+bazel test //tests:no_gvisor_test //tests:no_tailnet_test //tests/automation:all
 bazel test @com_github_metacubex_mihomo//dns:dns_test --test_filter='^(TestAddressAnswerTTLs|TestDNSNames|TestCapturePublisherCaptureWins)$'
 bazel test @com_github_metacubex_mihomo//tunnel:tunnel_test --test_filter='^TestMatchDomainDirect$'
 bazel test @com_tailscale//net/dnscache:dnscache_test --test_filter='^TestResolverLookupHook$'

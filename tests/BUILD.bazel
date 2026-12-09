@@ -6,3 +6,13 @@ sh_test(
     args = ["$(location //:mihomo_linux_arm64)"],
     data = ["//:mihomo_linux_arm64"],
 )
+
+sh_test(
+    name = "no_tailnet_test",
+    srcs = ["check_deps.sh"],
+    args = [
+        "--no-tailnet",
+        "$(location //:mihomo_linux_mipsle_notailnet)",
+    ],
+    data = ["//:mihomo_linux_mipsle_notailnet"],
+)
