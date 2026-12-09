@@ -1,0 +1,149 @@
+# Upstream PR: https://github.com/bazel-contrib/rules_go/pull/4837 (issue #4835)
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 360e100..ec54ec2 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -102,6 +102,16 @@ go_config(
+     gc_linkopts = "//go/config:gc_linkopts",
+     gotags = "//go/config:tags",
+     linkmode = "//go/config:linkmode",
++    mips = select({
++        "//go/constraints/mips:hardfloat": "hardfloat",
++        "//go/constraints/mips:softfloat": "softfloat",
++        "//conditions:default": None,
++    }),
++    mips64 = select({
++        "//go/constraints/mips64:hardfloat": "hardfloat",
++        "//go/constraints/mips64:softfloat": "softfloat",
++        "//conditions:default": None,
++    }),
+     msan = "//go/config:msan",
+     pgoprofile = "//go/config:pgoprofile",
+     pure = "//go/config:pure",
+diff --git a/go/BUILD.bazel b/go/BUILD.bazel
+index db6ea0d..a5878b6 100644
+--- a/go/BUILD.bazel
++++ b/go/BUILD.bazel
+@@ -18,6 +18,8 @@ filegroup(
+         "//go/config:all_files",
+         "//go/constraints/amd64:all_files",
+         "//go/constraints/arm:all_files",
++        "//go/constraints/mips:all_files",
++        "//go/constraints/mips64:all_files",
+         "//go/platform:all_files",
+         "//go/private:all_files",
+         "//go/runfiles:all_files",
+diff --git a/go/constraints/mips/BUILD.bazel b/go/constraints/mips/BUILD.bazel
+new file mode 100644
+index 0000000..3d9620d
+--- /dev/null
++++ b/go/constraints/mips/BUILD.bazel
+@@ -0,0 +1,28 @@
++package(
++    default_visibility = ["//visibility:public"],
++)
++
++# Represents the floating-point instruction set support for the target
++# platform based on the general mips/mipsle architectures.
++# GOMIPS is set based on the chosen constraint_value.
++# See https://go.dev/wiki/MinimumRequirements#mips
++constraint_setting(
++    name = "mips",
++)
++
++constraint_value(
++    name = "hardfloat",
++    constraint_setting = ":mips",
++)
++
++constraint_value(
++    name = "softfloat",
++    constraint_setting = ":mips",
++)
++
++filegroup(
++    name = "all_files",
++    testonly = True,
++    srcs = glob(["**"]),
++    visibility = ["//visibility:public"],
++)
+diff --git a/go/constraints/mips64/BUILD.bazel b/go/constraints/mips64/BUILD.bazel
+new file mode 100644
+index 0000000..e3e49dd
+--- /dev/null
++++ b/go/constraints/mips64/BUILD.bazel
+@@ -0,0 +1,28 @@
++package(
++    default_visibility = ["//visibility:public"],
++)
++
++# Represents the floating-point instruction set support for the target
++# platform based on the general mips64/mips64le architectures.
++# GOMIPS64 is set based on the chosen constraint_value.
++# See https://go.dev/wiki/MinimumRequirements#mips64
++constraint_setting(
++    name = "mips64",
++)
++
++constraint_value(
++    name = "hardfloat",
++    constraint_setting = ":mips64",
++)
++
++constraint_value(
++    name = "softfloat",
++    constraint_setting = ":mips64",
++)
++
++filegroup(
++    name = "all_files",
++    testonly = True,
++    srcs = glob(["**"]),
++    visibility = ["//visibility:public"],
++)
+diff --git a/go/private/context.bzl b/go/private/context.bzl
+index 91fe650..436de79 100644
+--- a/go/private/context.bzl
++++ b/go/private/context.bzl
+@@ -595,6 +595,8 @@ default_go_config_info = GoConfigInfo(
+     gc_goopts = [],
+     amd64 = None,
+     arm = None,
++    mips = None,
++    mips64 = None,
+     pgoprofile = None,
+     export_stdlib = False,
+ )
+@@ -743,6 +745,14 @@ def go_context(
+     if mode.arm:
+         env["GOARM"] = mode.arm
+ 
++    # Set GOMIPS and GOMIPS64 based on platform constraints in
++    # //go/constraints/mips and //go/constraints/mips64.
++    # See https://go.dev/wiki/MinimumRequirements#mips
++    if mode.mips:
++        env["GOMIPS"] = mode.mips
++    if mode.mips64:
++        env["GOMIPS64"] = mode.mips64
++
+     if cgo_context_info:
+         env.update(cgo_context_info.env)
+         cgo_tools = cgo_context_info.cgo_tools
+@@ -1139,6 +1149,8 @@ def _go_config_impl(ctx):
+         gc_goopts = ctx.attr.gc_goopts[BuildSettingInfo].value,
+         amd64 = ctx.attr.amd64,
+         arm = ctx.attr.arm,
++        mips = ctx.attr.mips,
++        mips64 = ctx.attr.mips64,
+         pgoprofile = pgoprofile,
+         export_stdlib = ctx.attr.export_stdlib[BuildSettingInfo].value,
+     )
+@@ -1193,6 +1205,8 @@ go_config = rule(
+         ),
+         "amd64": attr.string(),
+         "arm": attr.string(),
++        "mips": attr.string(),
++        "mips64": attr.string(),
+         "pgoprofile": attr.label(
+             mandatory = True,
+             allow_files = True,

@@ -45,6 +45,6 @@ After these four patches, Gazelle exposes the upstream root sources as `upstream
 ## Build Tooling
 
 1. [0001 · Apply patches before Gazelle](patches/gazelle/0001-apply-patches-before-gazelle.patch) updates `gazelle` `go_repository` so `patches` run before Gazelle generates `BUILD.bazel` files (while `patch_cmds` still run after).
-2. [0001 · MIPS softfloat](patches/rules_go/0001-mipsle-softfloat.patch) sets `GOMIPS=softfloat` for `mips` and `mipsle` cross-compilation.
+2. [0001 · GOMIPS/GOMIPS64 constraints](patches/rules_go/0001-gomips-constraints.patch) adds `//go/constraints/mips` and `//go/constraints/mips64` (`hardfloat` / `softfloat`) to `rules_go` and forwards `GOMIPS` / `GOMIPS64` in `go_context` (submitted upstream as [bazel-contrib/rules_go#4837](https://github.com/bazel-contrib/rules_go/pull/4837)).
 
 [Jsonnet configuration](config/) · [Build targets](BUILD.bazel) · [Bzlmod patch manifest](MODULE.bazel) · [Linux tests](tests/linux/run.sh) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)
