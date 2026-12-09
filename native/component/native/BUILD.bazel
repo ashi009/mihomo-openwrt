@@ -1,19 +1,32 @@
 load("@rules_go//go:def.bzl", "go_library")
 
+config_setting(
+    name = "no_tailnet",
+    flag_values = {"@rules_go//go/config:tags": "no_tailnet"},
+)
+
 go_library(
     name = "native",
-    srcs = ["service_linux.go"],
+    srcs = [
+        "cleanup_tailnet_linux.go",
+        "cleanup_tailnet_stub.go",
+        "service_linux.go",
+    ],
     importpath = "github.com/metacubex/mihomo/component/native",
     visibility = ["//visibility:public"],
     deps = [
         "//native/sing-tun",
         "@com_github_metacubex_mihomo//listener/config",
-        "@com_github_metacubex_mihomo//log",
         "@com_github_metacubex_nftables//:nftables",
         "@com_github_sagernet_netlink//:netlink",
-        "@com_tailscale//wgengine/router",
-        "@com_tailscale//wgengine/router/osrouter",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
-    ],
+    ] + select({
+        ":no_tailnet": [],
+        "//conditions:default": [
+            "@com_github_metacubex_mihomo//log",
+            "@com_tailscale//wgengine/router",
+            "@com_tailscale//wgengine/router/osrouter",
+        ],
+    }),
 )
