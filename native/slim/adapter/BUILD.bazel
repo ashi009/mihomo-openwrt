@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "adapter",
+    srcs = [
+        "parser.go",
+        "@com_github_metacubex_mihomo//adapter:adapter_go_srcs",
+    ],
+    importpath = "github.com/metacubex/mihomo/adapter",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//native/slim/outbound",
+        "@com_github_metacubex_http//:http",
+        "@com_github_metacubex_mihomo//common/atomic",
+        "@com_github_metacubex_mihomo//common/convert",
+        "@com_github_metacubex_mihomo//common/queue",
+        "@com_github_metacubex_mihomo//common/structure",
+        "@com_github_metacubex_mihomo//common/utils",
+        "@com_github_metacubex_mihomo//common/xsync",
+        "@com_github_metacubex_mihomo//component/ca",
+        "@com_github_metacubex_mihomo//component/mmdb",
+        "@com_github_metacubex_mihomo//component/smart",
+        "@com_github_metacubex_mihomo//component/tls",
+        "@com_github_metacubex_mihomo//constant",
+        "@com_github_metacubex_mihomo//log",
+    ],
+)

@@ -1,0 +1,8 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "tproxy",
+    srcs = ["tproxy.go"],
+    importpath = "github.com/metacubex/mihomo/listener/tproxy",
+    visibility = ["//visibility:public"],
+)

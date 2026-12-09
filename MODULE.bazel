@@ -77,6 +77,7 @@ go_deps.archive_override(
         "//patches:mihomo/0004-service-lifecycle.patch",
         "//patches:mihomo/0005-dns-publish-real-ip-capture-decisions.patch",
         "//patches:mihomo/0006-rule-driven-dns-bypass.patch",
+        "//patches:mihomo/0007-slim-filegroups.patch",
     ],
     path = "github.com/metacubex/mihomo",
     sha256 = "4f1bed6cb4483b3666b46670fa8938a6d51f4d9b0a54feaff2b185b8d835eac2",
@@ -85,7 +86,7 @@ go_deps.archive_override(
 )
 go_deps.module_override(
     patch_cmds = [
-        "printf '\\nfilegroup(name = \"upstream_go_srcs\", srcs = glob([\"*.go\"], exclude = [\"*_test.go\"]), visibility = [\"//visibility:public\"])\\n' >> BUILD.bazel",
+        "printf '\\nfilegroup(name = \"upstream_go_srcs\", srcs = glob([\"*.go\"], exclude = [\"*_test.go\", \"stack_mipstack*.go\"]), visibility = [\"//visibility:public\"])\\n' >> BUILD.bazel",
     ],
     patch_strip = 1,
     patches = [
@@ -118,8 +119,15 @@ go_deps.gazelle_override(
         "gazelle:build_tags " + ",".join(MIHOMO_TAGS),
         "gazelle:proto disable",
         "gazelle:go_visibility @@//:__pkg__",
+        "gazelle:resolve go github.com/metacubex/mihomo/adapter @@//native/slim/adapter",
+        "gazelle:resolve go github.com/metacubex/mihomo/adapter/outbound @@//native/slim/outbound",
         "gazelle:resolve go github.com/metacubex/mihomo/component/native @@//native/component/native",
         "gazelle:resolve go github.com/metacubex/mihomo/component/tailnet @@//native/component/tailnet",
+        "gazelle:resolve go github.com/metacubex/mihomo/listener @@//native/slim/listener",
+        "gazelle:resolve go github.com/metacubex/mihomo/listener/tproxy @@//native/slim/tproxy",
+        "gazelle:resolve go github.com/metacubex/mihomo/rules/bundle @@//native/slim/bundle",
+        "gazelle:resolve go github.com/metacubex/mihomo/transport/jls @@//native/slim/jls",
+        "gazelle:resolve go github.com/metacubex/mihomo/transport/restls @@//native/slim/restls",
         "gazelle:resolve go github.com/metacubex/sing-tun @@//native/sing-tun",
     ],
     path = "github.com/metacubex/mihomo",

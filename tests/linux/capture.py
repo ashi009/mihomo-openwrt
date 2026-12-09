@@ -312,7 +312,7 @@ def check_tailnet():
             check('tailnet cannot forward beyond LAN',host,80,udp,namespace='tailclient')
         check('LAN reaches tailnet peer','100.99.0.2',80,udp,'echo')
         check('router management remains reachable','10.66.0.1',18082,udp,'echo',namespace='tailclient')
-    for port in [7890,19090,1053]:
+    for port in [19090,1053]:
         assert ns('client','python3',__file__,'connect','10.66.0.1',str(port)).strip()=='connected'
         assert ns('tailclient','python3',__file__,'connect','10.66.0.1',str(port)).strip()=='connected'
     for transport in ['tcp','udp']:
