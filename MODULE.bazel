@@ -7,7 +7,7 @@ bazel_dep(name = "rules_go", version = "0.65.0")
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
-    patches = ["//patches:rules_go/0001-mipsle-softfloat.patch"],
+    patches = ["//patches:rules_go/0001-gomips-constraints.patch"],
     version = "0.65.0",
 )
 bazel_dep(name = "gazelle", version = "0.54.0")
