@@ -1,8 +1,0 @@
-load("@rules_go//go:def.bzl", "go_library")
-
-go_library(
-    name = "restls",
-    srcs = ["restls.go"],
-    importpath = "github.com/metacubex/mihomo/transport/restls",
-    visibility = ["//visibility:public"],
-)

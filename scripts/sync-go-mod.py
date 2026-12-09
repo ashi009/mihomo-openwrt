@@ -123,7 +123,6 @@ def main():
             work,
             'sing-tun',
             sorted((repo / 'patches' / 'sing-tun').glob('*.patch')),
-            overlay=repo / 'native' / 'sing-tun',
         )
         extra_sums.extend(sums)
 
