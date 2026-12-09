@@ -1,6 +1,6 @@
 # Native patch series
 
-The native build applies 17 source patches across four upstream trees (plus 1 Bazel build-tooling patch for Gazelle), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod) · [Root Go module sync](scripts/sync-go-mod.py)
+The native build applies 17 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod) · [Root Go module sync](scripts/sync-go-mod.py)
 
 ## Mihomo
 
@@ -45,5 +45,6 @@ After these four patches, Gazelle exposes the upstream root sources as `upstream
 ## Build Tooling
 
 1. [0001 · Apply patches before Gazelle](patches/gazelle/0001-apply-patches-before-gazelle.patch) updates `gazelle` `go_repository` so `patches` run before Gazelle generates `BUILD.bazel` files (while `patch_cmds` still run after).
+2. [0001 · MIPS softfloat](patches/rules_go/0001-mipsle-softfloat.patch) sets `GOMIPS=softfloat` for `mips` and `mipsle` cross-compilation.
 
 [Jsonnet configuration](config/) · [Build targets](BUILD.bazel) · [Bzlmod patch manifest](MODULE.bazel) · [Linux tests](tests/linux/run.sh) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)

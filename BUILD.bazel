@@ -1,6 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@rules_go//go:def.bzl", "go_binary")
-load(":tags.bzl", "NATIVE_TAGS")
+load(":tags.bzl", "NATIVE_TAGS", "NO_TAILNET_TAGS")
 
 # gazelle:prefix github.com/ashi009/mihomo-nogvisor
 # gazelle:exclude generated
@@ -39,6 +39,23 @@ go_binary(
     goarch = "arm64",
     goos = "linux",
     gotags = NATIVE_TAGS,
+    pure = "on",
+    visibility = ["//visibility:public"],
+    x_defs = {
+        "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",
+    },
+)
+
+go_binary(
+    name = "mihomo_linux_mipsle_notailnet",
+    embed = ["@com_github_metacubex_mihomo//:mihomo_lib"],
+    gc_linkopts = [
+        "-s",
+        "-w",
+    ],
+    goarch = "mipsle",
+    goos = "linux",
+    gotags = NO_TAILNET_TAGS,
     pure = "on",
     visibility = ["//visibility:public"],
     x_defs = {
