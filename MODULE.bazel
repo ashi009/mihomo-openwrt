@@ -67,10 +67,6 @@ TAILSCALE_OMIT_TAGS = [
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_mod = "//:go.mod")
 go_deps.archive_override(
-    patch_cmds = [
-        "printf '\\nfilegroup(name = \"adapter_go_srcs\", srcs = [\"adapter.go\"], visibility = [\"//visibility:public\"])\\n' >> adapter/BUILD.bazel",
-        "printf '\\nfilegroup(name = \"slim_go_srcs\", srcs = [\"base.go\", \"direct.go\", \"dns.go\", \"ech.go\", \"http.go\", \"hysteria2.go\", \"jls.go\", \"reality.go\", \"reject.go\", \"rematch.go\", \"restls.go\", \"shadowsocks.go\", \"shadowsocksr.go\", \"shadowtls.go\", \"singmux.go\", \"socks5.go\", \"tlsmirror.go\", \"trojan.go\", \"util.go\", \"vless.go\"], visibility = [\"//visibility:public\"])\\n' >> adapter/outbound/BUILD.bazel",
-    ],
     patch_strip = 1,
     patches = [
         "//patches:mihomo-portable/0001-observe-address-answer-ttls.patch",
@@ -81,6 +77,7 @@ go_deps.archive_override(
         "//patches:mihomo/0004-service-lifecycle.patch",
         "//patches:mihomo/0005-dns-publish-real-ip-capture-decisions.patch",
         "//patches:mihomo/0006-rule-driven-dns-bypass.patch",
+        "//patches:mihomo/0007-slim-filegroups.patch",
     ],
     path = "github.com/metacubex/mihomo",
     sha256 = "4f1bed6cb4483b3666b46670fa8938a6d51f4d9b0a54feaff2b185b8d835eac2",
