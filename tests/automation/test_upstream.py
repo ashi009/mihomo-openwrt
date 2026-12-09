@@ -42,7 +42,7 @@ class UpstreamTests(unittest.TestCase):
         updated, path, report, body, branch = u.render(pin, {'sha': new},
             {'files': [{'filename': 'main.go'}]}, commits,
             'require (\n github.com/metacubex/sing-tun v0.4.29\n)',
-            u.mihomo_patch_paths(Path(__file__).resolve().parents[2]), 'ashi009/mihomo-nogvisor')
+            u.mihomo_patch_paths(Path(__file__).resolve().parents[2]), 'ashi009/mihomo-openwrt')
         self.assertEqual(updated['revision'], new)
         self.assertEqual(updated['dependencies']['github.com/metacubex/sing-tun'], 'v0.4.29')
         self.assertEqual(pin['revision'], old)
