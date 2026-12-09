@@ -17,11 +17,11 @@ go_library(
     deps = select({
         ":no_tailnet": [],
         "//conditions:default": [
-            "//native/sing-tun",
             "@com_github_metacubex_mihomo//component/resolver",
             "@com_github_metacubex_mihomo//constant",
             "@com_github_metacubex_mihomo//dns",
             "@com_github_metacubex_mihomo//log",
+            "@com_github_metacubex_sing_tun//:sing-tun",
             "@com_github_miekg_dns//:dns",
             "@com_github_tailscale_wireguard_go//tun",
             "@com_tailscale//control/controlclient",

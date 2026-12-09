@@ -1,0 +1,657 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:25:00 +0800
+Subject: [PATCH] build(slim): add slim_* replacements and gazelle excludes
+
+---
+diff --git a/adapter/BUILD.bazel b/adapter/BUILD.bazel
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/adapter/BUILD.bazel
+@@ -0,0 +1,1 @@
++# gazelle:exclude parser.go
+diff --git a/adapter/slim_parser.go b/adapter/slim_parser.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/adapter/slim_parser.go
+@@ -0,0 +1,165 @@
++package adapter
++
++import (
++	"fmt"
++
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/common/structure"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error) {
++	decoder := structure.NewDecoder(structure.Option{TagName: "proxy", WeaklyTypedInput: true, KeyReplacer: structure.DefaultKeyReplacer})
++	proxyType, existType := mapping["type"].(string)
++	if !existType {
++		return nil, fmt.Errorf("missing type")
++	}
++
++	opt := applyProxyOptions(options...)
++	basicOption := outbound.BasicOption{
++		DialerForAPI: opt.DialerForAPI,
++		TunnelForAPI: opt.TunnelForAPI,
++		ProviderName: opt.ProviderName,
++	}
++
++	var (
++		proxy outbound.ProxyAdapter
++		err   error
++	)
++	switch proxyType {
++	case "ss":
++		ssOption := &outbound.ShadowSocksOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, ssOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewShadowSocks(*ssOption)
++	case "ssr":
++		ssrOption := &outbound.ShadowSocksROption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, ssrOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewShadowSocksR(*ssrOption)
++	case "socks5":
++		socksOption := &outbound.Socks5Option{BasicOption: basicOption}
++		err = decoder.Decode(mapping, socksOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewSocks5(*socksOption)
++	case "http":
++		httpOption := &outbound.HttpOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, httpOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewHttp(*httpOption)
++	case "vless":
++		vlessOption := &outbound.VlessOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, vlessOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewVless(*vlessOption)
++	case "trojan":
++		trojanOption := &outbound.TrojanOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, trojanOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewTrojan(*trojanOption)
++	case "hysteria2":
++		hyOption := &outbound.Hysteria2Option{BasicOption: basicOption}
++		err = decoder.Decode(mapping, hyOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewHysteria2(*hyOption)
++	case "direct":
++		directOption := &outbound.DirectOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, directOption)
++		if err != nil {
++			break
++		}
++		proxy = outbound.NewDirectWithOption(*directOption)
++	case "dns":
++		dnsOptions := &outbound.DnsOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, dnsOptions)
++		if err != nil {
++			break
++		}
++		proxy = outbound.NewDnsWithOption(*dnsOptions)
++	case "reject":
++		rejectOption := &outbound.RejectOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, rejectOption)
++		if err != nil {
++			break
++		}
++		proxy = outbound.NewRejectWithOption(*rejectOption)
++	case "rematch":
++		rematchOption := &outbound.RematchOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, rematchOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewRematch(*rematchOption)
++	default:
++		return nil, fmt.Errorf("unsupport proxy type: %s", proxyType)
++	}
++
++	if err != nil {
++		return nil, err
++	}
++
++	if muxMapping, muxExist := mapping["smux"].(map[string]any); muxExist {
++		muxOption := &outbound.SingMuxOption{}
++		err = decoder.Decode(muxMapping, muxOption)
++		if err != nil {
++			return nil, err
++		}
++		if muxOption.Enabled {
++			proxy, err = outbound.NewSingMux(*muxOption, proxy)
++			if err != nil {
++				return nil, err
++			}
++		}
++	}
++
++	proxy = outbound.NewAutoCloseProxyAdapter(proxy)
++	return NewProxy(proxy), nil
++}
++
++type proxyOption struct {
++	DialerForAPI C.Dialer
++	TunnelForAPI C.Tunnel
++	ProviderName string
++}
++
++func applyProxyOptions(options ...ProxyOption) proxyOption {
++	opt := proxyOption{}
++	for _, o := range options {
++		o(&opt)
++	}
++	return opt
++}
++
++type ProxyOption func(opt *proxyOption)
++
++func WithDialerForAPI(dialer C.Dialer) ProxyOption {
++	return func(opt *proxyOption) {
++		opt.DialerForAPI = dialer
++	}
++}
++
++func WithTunnelForAPI(tunnel C.Tunnel) ProxyOption {
++	return func(opt *proxyOption) {
++		opt.TunnelForAPI = tunnel
++	}
++}
++
++func WithProviderName(name string) ProxyOption {
++	return func(opt *proxyOption) {
++		opt.ProviderName = name
++	}
++}
+diff --git a/adapter/outbound/BUILD.bazel b/adapter/outbound/BUILD.bazel
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/adapter/outbound/BUILD.bazel
+@@ -0,0 +1,17 @@
++# gazelle:exclude anytls.go
++# gazelle:exclude easytier*.go
++# gazelle:exclude gost_relay.go
++# gazelle:exclude hysteria.go
++# gazelle:exclude masque.go
++# gazelle:exclude mieru*.go
++# gazelle:exclude openvpn.go
++# gazelle:exclude shadowquic.go
++# gazelle:exclude snell.go
++# gazelle:exclude ssh.go
++# gazelle:exclude sudoku.go
++# gazelle:exclude tailscale*.go
++# gazelle:exclude trusttunnel.go
++# gazelle:exclude tuic.go
++# gazelle:exclude vmess.go
++# gazelle:exclude wireguard.go
++# gazelle:exclude zerotier*.go
+diff --git a/adapter/outbound/slim_transport_options.go b/adapter/outbound/slim_transport_options.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/adapter/outbound/slim_transport_options.go
+@@ -0,0 +1,30 @@
++package outbound
++
++type HTTPOptions struct {
++	Method  string              `proxy:"method,omitempty"`
++	Path    []string            `proxy:"path,omitempty"`
++	Headers map[string][]string `proxy:"headers,omitempty"`
++}
++
++type HTTP2Options struct {
++	Host []string `proxy:"host,omitempty"`
++	Path string   `proxy:"path,omitempty"`
++}
++
++type GrpcOptions struct {
++	GrpcServiceName string `proxy:"grpc-service-name,omitempty"`
++	GrpcUserAgent   string `proxy:"grpc-user-agent,omitempty"`
++	PingInterval    int    `proxy:"ping-interval,omitempty"`
++	MaxConnections  int    `proxy:"max-connections,omitempty"`
++	MinStreams      int    `proxy:"min-streams,omitempty"`
++	MaxStreams      int    `proxy:"max-streams,omitempty"`
++}
++
++type WSOptions struct {
++	Path                     string            `proxy:"path,omitempty"`
++	Headers                  map[string]string `proxy:"headers,omitempty"`
++	MaxEarlyData             int               `proxy:"max-early-data,omitempty"`
++	EarlyDataHeaderName      string            `proxy:"early-data-header-name,omitempty"`
++	V2rayHttpUpgrade         bool              `proxy:"v2ray-http-upgrade,omitempty"`
++	V2rayHttpUpgradeFastOpen bool              `proxy:"v2ray-http-upgrade-fast-open,omitempty"`
++}
+diff --git a/listener/BUILD.bazel b/listener/BUILD.bazel
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/listener/BUILD.bazel
+@@ -0,0 +1,2 @@
++# gazelle:exclude listener.go
++# gazelle:exclude parse.go
+diff --git a/listener/slim_listener.go b/listener/slim_listener.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/listener/slim_listener.go
+@@ -0,0 +1,203 @@
++package listener
++
++import (
++	"fmt"
++	"sync"
++
++	C "github.com/metacubex/mihomo/constant"
++	LC "github.com/metacubex/mihomo/listener/config"
++	"github.com/metacubex/mihomo/listener/sing_tun"
++	"github.com/metacubex/mihomo/log"
++)
++
++var (
++	allowLan    = false
++	bindAddress = "*"
++
++	inboundListeners = map[string]C.InboundListener{}
++	tunLister        *sing_tun.Listener
++
++	inboundMux sync.Mutex
++	tunMux     sync.Mutex
++
++	LastTunConf  LC.Tun
++	LastTuicConf LC.TuicServer
++)
++
++type Ports struct {
++	Port              int    `json:"port"`
++	SocksPort         int    `json:"socks-port"`
++	RedirPort         int    `json:"redir-port"`
++	TProxyPort        int    `json:"tproxy-port"`
++	MixedPort         int    `json:"mixed-port"`
++	ShadowSocksConfig string `json:"ss-config"`
++	VmessConfig       string `json:"vmess-config"`
++}
++
++func GetTunConf() LC.Tun {
++	if tunLister == nil {
++		return LastTunConf
++	}
++	return tunLister.Config()
++}
++
++func GetTuicConf() LC.TuicServer {
++	return LC.TuicServer{Enable: false}
++}
++
++func AllowLan() bool {
++	return allowLan
++}
++
++func BindAddress() string {
++	return bindAddress
++}
++
++func SetAllowLan(al bool) {
++	allowLan = al
++}
++
++func SetBindAddress(host string) {
++	bindAddress = host
++}
++
++func GetPorts() *Ports {
++	return &Ports{}
++}
++
++func warnPortDisabled(name string, port int) {
++	if port > 0 {
++		log.Warnln("[Slim] %s listener (port %d) is disabled in this build; use tun", name, port)
++	}
++}
++
++func ReCreateHTTP(port int, _ C.Tunnel) {
++	warnPortDisabled("HTTP", port)
++}
++
++func ReCreateSocks(port int, _ C.Tunnel) {
++	warnPortDisabled("SOCKS", port)
++}
++
++func ReCreateRedir(port int, _ C.Tunnel) {
++	warnPortDisabled("Redir", port)
++}
++
++func ReCreateTProxy(port int, _ C.Tunnel) {
++	warnPortDisabled("TProxy", port)
++}
++
++func ReCreateMixed(port int, _ C.Tunnel) {
++	warnPortDisabled("Mixed", port)
++}
++
++func ReCreateShadowSocks(shadowSocksConfig string, _ C.Tunnel) {
++	if shadowSocksConfig != "" {
++		log.Warnln("[Slim] Shadowsocks server listener is disabled in this build; use tun")
++	}
++}
++
++func ReCreateVmess(vmessConfig string, _ C.Tunnel) {
++	if vmessConfig != "" {
++		log.Warnln("[Slim] VMess server listener is disabled in this build; use tun")
++	}
++}
++
++func ReCreateTuic(config LC.TuicServer, _ C.Tunnel) {
++	if config.Enable {
++		log.Warnln("[Slim] TUIC server listener is disabled in this build; use tun")
++	}
++}
++
++func PatchTunnel(tunnels []LC.Tunnel, _ C.Tunnel) {
++	if len(tunnels) > 0 {
++		log.Warnln("[Slim] Tunnel listeners are disabled in this build")
++	}
++}
++
++func ParseListener(mapping map[string]any) (C.InboundListener, error) {
++	proxyType, existType := mapping["type"].(string)
++	if !existType {
++		return nil, fmt.Errorf("missing type")
++	}
++	return nil, fmt.Errorf("inbound listener type %q is disabled in this build; use top-level tun", proxyType)
++}
++
++func PatchInboundListeners(newListenerMap map[string]C.InboundListener, tunnel C.Tunnel, dropOld bool) {
++	inboundMux.Lock()
++	defer inboundMux.Unlock()
++
++	for name, newListener := range newListenerMap {
++		if oldListener, ok := inboundListeners[name]; ok {
++			if !oldListener.Config().Equal(newListener.Config()) {
++				_ = oldListener.Close()
++			} else {
++				continue
++			}
++		}
++		if err := newListener.Listen(tunnel); err != nil {
++			log.Errorln("Listener %s listen err: %s", name, err.Error())
++			continue
++		}
++		inboundListeners[name] = newListener
++	}
++
++	if dropOld {
++		for name, oldListener := range inboundListeners {
++			if _, ok := newListenerMap[name]; !ok {
++				_ = oldListener.Close()
++				delete(inboundListeners, name)
++			}
++		}
++	}
++}
++
++func ReCreateTun(tunConf LC.Tun, tunnel C.Tunnel) {
++	tunConf.Sort()
++
++	tunMux.Lock()
++	defer func() {
++		LastTunConf = tunConf
++		tunMux.Unlock()
++	}()
++
++	var err error
++	defer func() {
++		if err != nil {
++			log.Errorln("Start TUN listening error: %s", err.Error())
++			tunConf.Enable = false
++		}
++	}()
++
++	if tunConf.Equal(LastTunConf) {
++		if tunLister != nil {
++			tunLister.OnReload()
++		}
++		return
++	}
++
++	closeTunListener()
++
++	if !tunConf.Enable {
++		return
++	}
++
++	lister, err := sing_tun.New(tunConf, tunnel)
++	if err != nil {
++		return
++	}
++	tunLister = lister
++
++	log.Infoln("[TUN] Tun adapter listening at: %s", tunLister.Address())
++}
++
++func closeTunListener() {
++	if tunLister != nil {
++		tunLister.Close()
++		tunLister = nil
++	}
++}
++
++func Cleanup() {
++	closeTunListener()
++}
+diff --git a/listener/tproxy/BUILD.bazel b/listener/tproxy/BUILD.bazel
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/listener/tproxy/BUILD.bazel
+@@ -0,0 +1,5 @@
++# gazelle:exclude packet.go
++# gazelle:exclude setsockopt_*.go
++# gazelle:exclude tproxy.go
++# gazelle:exclude tproxy_iptables.go
++# gazelle:exclude udp*.go
+diff --git a/listener/tproxy/slim_tproxy.go b/listener/tproxy/slim_tproxy.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/listener/tproxy/slim_tproxy.go
+@@ -0,0 +1,11 @@
++package tproxy
++
++import "errors"
++
++var errDisabled = errors.New("tproxy iptables is disabled in this build")
++
++func SetTProxyIPTables(string, []string, uint16, bool, uint16) error {
++	return errDisabled
++}
++
++func CleanupTProxyIPTables() {}
+diff --git a/rules/bundle/BUILD.bazel b/rules/bundle/BUILD.bazel
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/rules/bundle/BUILD.bazel
+@@ -0,0 +1,1 @@
++# gazelle:exclude bundle.go
+diff --git a/rules/bundle/slim_bundle.go b/rules/bundle/slim_bundle.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/rules/bundle/slim_bundle.go
+@@ -0,0 +1,23 @@
++package bundle
++
++import (
++	"errors"
++	"io/fs"
++
++	"github.com/metacubex/mihomo/component/resource"
++)
++
++var errDisabled = errors.New("7z rule bundles are disabled in this build")
++
++func MakeBundleFile(path string) resource.BundleFile {
++	if path == "" {
++		return nil
++	}
++	return func() (fs.File, error) {
++		return Open(path)
++	}
++}
++
++func Open(string) (fs.File, error) {
++	return nil, errDisabled
++}
+diff --git a/transport/jls/BUILD.bazel b/transport/jls/BUILD.bazel
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/transport/jls/BUILD.bazel
+@@ -0,0 +1,3 @@
++# gazelle:exclude jls.go
++# gazelle:exclude jls_test.go
++# gazelle:exclude utls.go
+diff --git a/transport/jls/slim_jls.go b/transport/jls/slim_jls.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/transport/jls/slim_jls.go
+@@ -0,0 +1,51 @@
++package jls
++
++import (
++	"context"
++	"errors"
++	"net"
++)
++
++const Mode = "jls"
++
++var errDisabled = errors.New("JLS is disabled in this build")
++
++type User struct {
++	Username string
++	Password string
++}
++
++type Config struct{}
++
++type ClientConfig struct {
++	Config
++	ServerName        string
++	ALPN              []string
++	ClientFingerprint string
++}
++
++type ServerConfig struct{}
++
++func NewConfig(string, string) (*Config, error) {
++	return nil, errDisabled
++}
++
++func NewClientConfig(string, string, string, []string) (*ClientConfig, error) {
++	return nil, errDisabled
++}
++
++func NewClient(context.Context, net.Conn, *ClientConfig) (net.Conn, error) {
++	return nil, errDisabled
++}
++
++func NewServerConfig(string, string, []User, []string, uint64, func(context.Context, string, string) (net.Conn, error)) (*ServerConfig, error) {
++	return nil, errDisabled
++}
++
++func Server(context.Context, net.Conn, *ServerConfig) (net.Conn, error) {
++	return nil, errDisabled
++}
++
++func UserFromConn(net.Conn) (string, bool) {
++	return "", false
++}
+diff --git a/transport/restls/BUILD.bazel b/transport/restls/BUILD.bazel
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/transport/restls/BUILD.bazel
+@@ -0,0 +1,1 @@
++# gazelle:exclude restls.go
+diff --git a/transport/restls/slim_restls.go b/transport/restls/slim_restls.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/transport/restls/slim_restls.go
+@@ -0,0 +1,52 @@
++package restls
++
++import (
++	"context"
++	"errors"
++	"net"
++)
++
++const Mode = "restls"
++
++var errDisabled = errors.New("Restls is disabled in this build")
++
++// The shared TLS wrapper clones and decorates the config before dialing.
++// No constructor in this profile supplies a Restls config.
++type Config struct {
++	ServerName         string
++	NextProtos         []string
++	InsecureSkipVerify bool
++	ForceTLS12         bool
++}
++
++func (c *Config) Clone() *Config {
++	clone := *c
++	return &clone
++}
++
++type ServerConfig struct {
++	ServerHostname string
++	Password       string
++	RestlsScript   string
++	MinRecordLen   int
++	RateLimit      uint64
++	DialContext    func(context.Context, string, string) (net.Conn, error)
++}
++
++func NewRestlsConfig(string, string, string, string, string) (*Config, error) {
++	return nil, errDisabled
++}
++
++func NewRestls(context.Context, net.Conn, *Config) (net.Conn, error) {
++	return nil, errDisabled
++}
++
++func SetFingerprint(*Config, string, string) error {
++	return errDisabled
++}
++
++func SetNameCertVerify(*Config, string) {}
++
++func Server(context.Context, net.Conn, *ServerConfig) (net.Conn, error) {
++	return nil, errDisabled
++}
+-- 
+2.51.0
