@@ -1,4 +1,4 @@
-# mihomo-nogvisor
+# mihomo-openwrt
 
 面向 OpenWrt 的单进程 Mihomo Smart + Tailscale 原生路由服务。
 使用内核 TUN，不引入 gVisor；通过 Jsonnet 生成配置，procd 管理生命周期，

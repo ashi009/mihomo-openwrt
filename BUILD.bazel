@@ -2,7 +2,7 @@ load("@gazelle//:def.bzl", "gazelle")
 load("@rules_go//go:def.bzl", "go_binary")
 load(":tags.bzl", "NATIVE_TAGS")
 
-# gazelle:prefix github.com/ashi009/mihomo-nogvisor
+# gazelle:prefix github.com/ashi009/mihomo-openwrt
 # gazelle:exclude generated
 # gazelle:exclude experiments
 
