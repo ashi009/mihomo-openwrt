@@ -1,0 +1,611 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:25:00 +0800
+Subject: [PATCH] tun: add native capture policy, DNS sets, and slim MIPStack stub
+
+---
+diff --git a/capture_dns_linux.go b/capture_dns_linux.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/capture_dns_linux.go
+@@ -0,0 +1,58 @@
++package tun
++
++import (
++	"net/netip"
++	"time"
++
++	"github.com/metacubex/nftables"
++)
++
++const (
++	dnsDirectSet  = "dns4_direct"
++	dnsCaptureSet = "dns4_capture"
++)
++
++func captureDNSSet(table *nftables.Table, name string) *nftables.Set {
++	return &nftables.Set{Table: table, Name: name, KeyType: nftables.TypeIPAddr, HasTimeout: true}
++}
++
++// UpdateCaptureDNS publishes one DNS answer before its addresses reach the client.
++func UpdateCaptureDNS(tableName string, ttls map[netip.Addr]uint32, direct bool) error {
++	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
++	target, other := captureDNSSet(table, dnsCaptureSet), captureDNSSet(table, dnsDirectSet)
++	if direct {
++		target, other = other, target
++	}
++	keys := make([]nftables.SetElement, 0, len(ttls))
++	values := make([]nftables.SetElement, 0, len(ttls))
++	for ip, ttl := range ttls {
++		if ttl == 0 {
++			ttl = 1
++		}
++		keys = append(keys, nftables.SetElement{Key: ip.AsSlice()})
++		values = append(values, nftables.SetElement{Key: ip.AsSlice(), Timeout: time.Duration(ttl) * time.Second})
++	}
++	nft := &nftables.Conn{}
++	// Older OpenWrt kernels have neither destroy-element nor TTL refresh on
++	// add. Ensure each key exists before deleting it, all in one transaction.
++	for _, set := range []*nftables.Set{other, target} {
++		if err := nft.SetAddElements(set, values); err != nil {
++			return err
++		}
++		if err := nft.SetDeleteElements(set, keys); err != nil {
++			return err
++		}
++	}
++	if err := nft.SetAddElements(target, values); err != nil {
++		return err
++	}
++	return nft.Flush()
++}
++
++// FlushCaptureDNSDirect clears cached direct-bypass IPs after a dynamic selector change.
++func FlushCaptureDNSDirect(tableName string) error {
++	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
++	nft := &nftables.Conn{}
++	nft.FlushSet(captureDNSSet(table, dnsDirectSet))
++	return nft.Flush()
++}
+diff --git a/capture_dns_other.go b/capture_dns_other.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/capture_dns_other.go
+@@ -0,0 +1,16 @@
++//go:build !linux
++
++package tun
++
++import (
++	"errors"
++	"net/netip"
++)
++
++func UpdateCaptureDNS(_ string, _ map[netip.Addr]uint32, _ bool) error {
++	return errors.New("DNS capture requires Linux nftables")
++}
++
++func FlushCaptureDNSDirect(_ string) error {
++	return nil
++}
+diff --git a/capture_guard_linux.go b/capture_guard_linux.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/capture_guard_linux.go
+@@ -0,0 +1,86 @@
++//go:build linux
++
++package tun
++
++import (
++	"errors"
++	"fmt"
++
++	"github.com/metacubex/nftables"
++	"golang.org/x/sys/unix"
++)
++
++// PackageManagedTun identifies the device reserved by the OpenWrt package.
++func (p *CapturePolicy) PackageManagedTun(name string) bool {
++	return p != nil && p.Firewall4Managed && name == "mihomo0"
++}
++
++func checkPersistentTun(fd int, name string) error {
++	ifr, err := unix.NewIfreq(name)
++	if err != nil {
++		return err
++	}
++	if err := unix.IoctlIfreq(fd, unix.TUNGETIFF, ifr); err != nil {
++		return err
++	}
++	if ifr.Uint16()&unix.IFF_PERSIST == 0 {
++		return fmt.Errorf("expected package-owned persistent TUN %s", name)
++	}
++	return nil
++}
++
++func guardChain(name string) bool {
++	switch name {
++	case "capture_guard", "capture_select", "capture_ports", "capture_dns", "capture_udp_reject":
++		return true
++	}
++	return false
++}
++
++// Clear live interception on stop. During replacement also remove the old
++// guard and provider sets in the same transaction as installing their
++// replacements. Keep DNS elements in the kernel with their original deadlines.
++func clearCaptureChains(nft *nftables.Conn, table *nftables.Table, replace bool) error {
++	_, err := nft.ListTableOfFamily(table.Name, table.Family)
++	if errors.Is(err, unix.ENOENT) {
++		return nil
++	}
++	if err != nil {
++		return err
++	}
++	chains, err := nft.ListChainsOfTableFamily(table.Family)
++	if err != nil {
++		return err
++	}
++	var remove []*nftables.Chain
++	for _, c := range chains {
++		if c.Table.Name == table.Name && (replace || !guardChain(c.Name)) {
++			nft.FlushChain(c)
++			remove = append(remove, c)
++		}
++	}
++	for _, c := range remove {
++		nft.DelChain(c)
++	}
++	if replace {
++		sets, err := nft.GetSets(table)
++		if err != nil {
++			return err
++		}
++		for _, set := range sets {
++			if !set.Anonymous && set.Name != dnsDirectSet && set.Name != dnsCaptureSet {
++				nft.DelSet(set)
++			}
++		}
++	}
++	return nil
++}
++
++func SuspendCapture(name string) error {
++	nft := &nftables.Conn{}
++	table := &nftables.Table{Name: name, Family: nftables.TableFamilyINet}
++	if err := clearCaptureChains(nft, table, false); err != nil {
++		return err
++	}
++	return nft.Flush()
++}
+diff --git a/capture_policy.go b/capture_policy.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/capture_policy.go
+@@ -0,0 +1,89 @@
++package tun
++
++import (
++	"fmt"
++	"net/netip"
++	"slices"
++)
++
++// CapturePolicy selects forwarded IPv4 TCP/UDP flows. DNS has its own scope
++// and is redirected before destination exclusions. A nil policy is upstream
++// behavior; an enabled policy never captures router-originated traffic.
++type CapturePolicy struct {
++	UDPBypassDestinations     []UDPBypassDestination `yaml:"udp-bypass-destinations" json:"udp-bypass-destinations,omitempty"`
++	UDPRejectOutsideDNSBypass []uint16               `yaml:"udp-reject-outside-dns-bypass" json:"udp-reject-outside-dns-bypass,omitempty"`
++	DNSBypassDomainSet        string                 `yaml:"dns-bypass-domain-set" json:"dns-bypass-domain-set,omitempty"`
++	DNSBypassRules            bool                   `yaml:"dns-bypass-rules" json:"dns-bypass-rules,omitempty"`
++	Firewall4Managed          bool                   `yaml:"firewall4-managed" json:"firewall4-managed"`
++	SourceInterfaces          []string               `yaml:"source-interfaces" json:"source-interfaces"`
++	Sources                   []netip.Prefix         `yaml:"sources" json:"sources"`
++	DNS6Sources               []netip.Prefix         `yaml:"dns6-sources" json:"dns6-sources"`
++	FakeIP                    netip.Prefix           `yaml:"fake-ip" json:"fake-ip"`
++	Ports                     []uint16               `yaml:"ports" json:"ports"`
++	UDPBypass                 []uint16               `yaml:"udp-bypass" json:"udp-bypass"`
++	DNSPort                   uint16                 `yaml:"dns-port" json:"dns-port"`
++	BypassMark                uint32                 `yaml:"bypass-mark" json:"bypass-mark"`
++	BypassGIDs                []uint32               `yaml:"bypass-gids" json:"bypass-gids"`
++	DNSBypassGIDs             []uint32               `yaml:"dns-bypass-gids" json:"dns-bypass-gids"`
++}
++
++// Port zero matches all UDP destination ports in the prefix.
++type UDPBypassDestination struct {
++	Prefix netip.Prefix `yaml:"prefix" json:"prefix"`
++	Port   uint16       `yaml:"port" json:"port,omitempty"`
++}
++
++func (p *CapturePolicy) Validate() error {
++	if p == nil {
++		return nil
++	}
++	prefixes, err := InterfacePrefixes(p.SourceInterfaces)
++	if err != nil {
++		return err
++	}
++	for _, prefix := range prefixes {
++		if !slices.Contains(p.Sources, prefix) {
++			p.Sources = append(p.Sources, prefix)
++		}
++	}
++	if len(p.Sources) == 0 || len(p.Ports) == 0 || p.DNSPort == 0 || p.BypassMark == 0 {
++		return fmt.Errorf("capture-policy needs sources, ports, dns-port and bypass-mark")
++	}
++	dnsBypassEnabled := p.DNSBypassDomainSet != "" || p.DNSBypassRules
++	if p.FakeIP.IsValid() || !dnsBypassEnabled {
++		if !p.FakeIP.Addr().Is4() || p.FakeIP != p.FakeIP.Masked() {
++			return fmt.Errorf("capture-policy needs a canonical IPv4 fake-ip prefix, dns-bypass-domain-set, or dns-bypass-rules")
++		}
++	}
++	for _, group := range []struct {
++		prefixes []netip.Prefix
++		ipv4     bool
++	}{{p.Sources, true}, {p.DNS6Sources, false}} {
++		for _, prefix := range group.prefixes {
++			if !prefix.IsValid() || prefix != prefix.Masked() || prefix.Addr().Is4() != group.ipv4 {
++				return fmt.Errorf("invalid capture-policy source %s", prefix)
++			}
++		}
++	}
++	if len(p.UDPRejectOutsideDNSBypass) > 0 && !dnsBypassEnabled {
++		return fmt.Errorf("udp-reject-outside-dns-bypass requires dns-bypass-domain-set or dns-bypass-rules")
++	}
++	for _, dest := range p.UDPBypassDestinations {
++		if !dest.Prefix.Addr().Is4() || dest.Prefix != dest.Prefix.Masked() {
++			return fmt.Errorf("invalid UDP bypass destination %s", dest.Prefix)
++		}
++	}
++	for _, port := range p.UDPRejectOutsideDNSBypass {
++		if slices.Contains(p.UDPBypass, port) {
++			return fmt.Errorf("UDP port %d configured for both bypass and rejection", port)
++		}
++	}
++	for _, ports := range [][]uint16{p.Ports, p.UDPBypass, p.UDPRejectOutsideDNSBypass} {
++		for _, port := range ports {
++			if port == 0 {
++				return fmt.Errorf("zero capture-policy port")
++			}
++		}
++	}
++	return nil
++}
+diff --git a/capture_policy_linux.go b/capture_policy_linux.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/capture_policy_linux.go
+@@ -0,0 +1,258 @@
++//go:build linux
++
++package tun
++
++import (
++	"net/netip"
++
++	"github.com/metacubex/nftables"
++	"github.com/metacubex/nftables/binaryutil"
++	"github.com/metacubex/nftables/expr"
++	"go4.org/netipx"
++	"golang.org/x/sys/unix"
++)
++
++// These chains run before both first-packet selection and conntrack mark
++// restoration. Exempt traffic must not inherit a capture mark after reload.
++func (r *autoRedirect) captureExclusions(nft *nftables.Conn, table *nftables.Table, chain *nftables.Chain) {
++	if r.tunOptions.CapturePolicy == nil {
++		return
++	}
++	nft.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{&expr.Verdict{Kind: expr.VerdictJump, Chain: "capture_select"}}})
++}
++
++func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Table) error {
++	p := r.tunOptions.CapturePolicy
++	if p == nil {
++		return nil
++	}
++	add := func(c *nftables.Chain, matches []expr.Any, actions ...expr.Any) {
++		nft.AddRule(&nftables.Rule{Table: table, Chain: c, Exprs: append(matches, append([]expr.Any{&expr.Counter{}}, actions...)...)})
++	}
++	// ACCEPT terminates this base-chain traversal without selecting the packet.
++	// RETURN would resume the caller and accidentally capture an exception.
++	bypass := &expr.Verdict{Kind: expr.VerdictAccept}
++	meta := func(key expr.MetaKey, data []byte, invert bool) []expr.Any {
++		op := expr.CmpOpEq
++		if invert {
++			op = expr.CmpOpNeq
++		}
++		return []expr.Any{&expr.Meta{Key: key, Register: 1}, &expr.Cmp{Op: op, Register: 1, Data: data}}
++	}
++	proto := func(n byte) []expr.Any { return meta(expr.MetaKeyL4PROTO, []byte{n}, false) }
++	port := func(n uint16) []expr.Any {
++		return []expr.Any{&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(n)}}
++	}
++	policy := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_select"})
++	if p.PackageManagedTun(r.tunOptions.Name) {
++		// The same classifier decides which packets may leave by ordinary
++		// forwarding when the TUN route or its policy rule disappears.
++		guard := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_guard", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityMangle, Type: nftables.ChainTypeFilter})
++		add(guard, meta(expr.MetaKeyOIFNAME, nftablesIfname(r.tunOptions.Name), false), bypass)
++		// Let already-established direct TCP flows finish even after short
++		// @dns4_direct DNS TTLs expire; new TCP SYNs and UDP stay fail-closed.
++		establishedTCP := append(proto(unix.IPPROTO_TCP),
++			&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
++			&expr.Bitwise{
++				SourceRegister: 1,
++				DestRegister:   1,
++				Len:            4,
++				Mask:           binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED),
++				Xor:            binaryutil.NativeEndian.PutUint32(0),
++			},
++			&expr.Cmp{
++				Op:       expr.CmpOpNeq,
++				Register: 1,
++				Data:     binaryutil.NativeEndian.PutUint32(0),
++			},
++		)
++		add(guard, establishedTCP, bypass)
++		r.captureExclusions(nft, table, guard)
++		add(guard, nil, &expr.Verdict{Kind: expr.VerdictDrop})
++	}
++	dns := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_dns", Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest - 1), Type: nftables.ChainTypeNAT})
++	scoped := []*nftables.Chain{policy, dns}
++	data := []*nftables.Chain{policy}
++	var reject *nftables.Chain
++	if len(p.UDPRejectOutsideDNSBypass) > 0 {
++		reject = nft.AddChain(&nftables.Chain{Table: table, Name: "capture_udp_reject", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityMangle - 1), Type: nftables.ChainTypeFilter})
++		add(reject, meta(expr.MetaKeyL4PROTO, []byte{unix.IPPROTO_UDP}, true), bypass)
++		scoped = append(scoped, reject)
++		data = append(data, reject)
++	}
++	for _, c := range scoped {
++		// Ingress ownership is independent of source prefixes: routed or
++		// overlapping LAN addresses arriving through an overlay are not LAN input.
++		if len(p.SourceInterfaces) > 0 {
++			var outsideLAN []expr.Any
++			for _, name := range p.SourceInterfaces {
++				outsideLAN = append(outsideLAN, meta(expr.MetaKeyIIFNAME, nftablesIfname(name), true)...)
++			}
++			add(c, outsideLAN, bypass)
++		}
++		// Forward sees the marks written by prerouting, including bypass-mark on
++		// ordinary captured UDP. Only ingress classification may trust that mark.
++		if c == reject {
++			continue
++		}
++		add(c, meta(expr.MetaKeyMARK, binaryutil.NativeEndian.PutUint32(p.BypassMark), false), bypass)
++		gids := p.BypassGIDs
++		if c == dns {
++			gids = p.DNSBypassGIDs
++		}
++		for _, gid := range gids {
++			add(c, meta(expr.MetaKeySKGID, binaryutil.NativeEndian.PutUint32(gid), false), bypass)
++		}
++		add(c, meta(expr.MetaKeyIIFNAME, nftablesIfname(r.tunOptions.Name), false), bypass)
++	}
++	prefixExpr := func(prefix netip.Prefix, source, invert bool) []expr.Any {
++		family, offset, length := byte(nftables.TableFamilyIPv4), uint32(16), uint32(4)
++		if !prefix.Addr().Is4() {
++			family, offset, length = byte(nftables.TableFamilyIPv6), 24, 16
++		}
++		if source {
++			if length == 4 {
++				offset = 12
++			} else {
++				offset = 8
++			}
++		}
++		mask := make([]byte, length)
++		for bit := 0; bit < prefix.Bits(); bit++ {
++			mask[bit/8] |= 1 << (7 - bit%8)
++		}
++		op := expr.CmpOpEq
++		if invert {
++			op = expr.CmpOpNeq
++		}
++		result := meta(expr.MetaKeyNFPROTO, []byte{family}, false)
++		return append(result, &expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: length},
++			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: length, Mask: mask, Xor: make([]byte, length)},
++			&expr.Cmp{Op: op, Register: 1, Data: prefix.Addr().AsSlice()})
++	}
++	for _, prefix := range append(append([]netip.Prefix{}, p.Sources...), p.DNS6Sources...) {
++		for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
++			matches := append(prefixExpr(prefix, true, false), proto(protocol)...)
++			matches = append(matches, port(53)...)
++			add(dns, matches, &expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(p.DNSPort)}, &expr.Redir{RegisterProtoMin: 1, Flags: unix.NF_NAT_RANGE_PROTO_SPECIFIED})
++		}
++	}
++
++	var staticExcludeSet *nftables.Set
++	if len(r.tunOptions.Inet4RouteExcludeAddress) > 0 {
++		var err error
++		staticExcludeSet, err = addStaticExcludeIPv4Set(nft, table, r.tunOptions.Inet4RouteExcludeAddress)
++		if err != nil {
++			return err
++		}
++	}
++
++	var outsideSources []expr.Any
++	for _, prefix := range p.Sources {
++		outsideSources = append(outsideSources, prefixExpr(prefix, true, true)...)
++	}
++	for _, c := range data {
++		add(c, meta(expr.MetaKeyNFPROTO, []byte{byte(nftables.TableFamilyIPv4)}, true), bypass)
++		add(c, outsideSources, bypass)
++		if staticExcludeSet != nil {
++			add(c, nftablesCreateDestinationIPSetExprs(staticExcludeSet.ID, staticExcludeSet.Name, nftables.TableFamilyIPv4, false), bypass)
++		}
++		for _, dest := range p.UDPBypassDestinations {
++			matches := append(proto(unix.IPPROTO_UDP), prefixExpr(dest.Prefix, false, false)...)
++			if dest.Port != 0 {
++				matches = append(matches, port(dest.Port)...)
++			}
++			add(c, matches, bypass)
++		}
++	}
++	for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
++		add(policy, append(proto(protocol), port(53)...), bypass)
++	}
++	for _, n := range p.UDPBypass {
++		add(policy, append(proto(unix.IPPROTO_UDP), port(n)...), bypass)
++	}
++	// Reuse the provider-backed set, including live updates. This must run
++	// before UDP conntrack marks are restored, not only in the NAT chain.
++	// Fake addresses still need Mihomo even if a provider includes them.
++	if len(*r.routeExcludeAddressSet) > 0 {
++		var matches []expr.Any
++		if p.FakeIP.IsValid() {
++			matches = prefixExpr(p.FakeIP, false, true)
++		}
++		matches = append(matches, nftablesCreateDestinationIPSetExprs(3, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false)...)
++		add(policy, matches, bypass)
++	}
++	// Only TCP/UDP can reach the transport-port expression below.
++	transport := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_ports"})
++	for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
++		add(policy, proto(protocol), &expr.Verdict{Kind: expr.VerdictGoto, Chain: transport.Name})
++	}
++	add(policy, nil, bypass)
++	if p.FakeIP.IsValid() {
++		add(transport, prefixExpr(p.FakeIP, false, false), &expr.Verdict{Kind: expr.VerdictReturn})
++	}
++	if p.DNSBypassDomainSet != "" || p.DNSBypassRules {
++		for _, entry := range []struct {
++			name    string
++			verdict expr.VerdictKind
++		}{{dnsDirectSet, expr.VerdictAccept}, {dnsCaptureSet, expr.VerdictReturn}} {
++			set := captureDNSSet(table, entry.name)
++			if err := nft.AddSet(set, nil); err != nil {
++				return err
++			}
++			matches := nftablesCreateDestinationIPSetExprs(set.ID, set.Name, nftables.TableFamilyIPv4, false)
++			add(transport, matches, &expr.Verdict{Kind: entry.verdict})
++			if entry.name == dnsDirectSet && reject != nil {
++				for _, n := range p.UDPRejectOutsideDNSBypass {
++					outside := nftablesCreateDestinationIPSetExprs(set.ID, set.Name, nftables.TableFamilyIPv4, true)
++					add(reject, append(port(n), outside...), &expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 3}) // ICMPv4 port unreachable
++				}
++			}
++		}
++	}
++	for _, n := range p.Ports {
++		add(transport, port(n), &expr.Verdict{Kind: expr.VerdictReturn})
++	}
++	add(transport, nil, bypass)
++	return nil
++}
++
++// addStaticExcludeIPv4Set registers the static exclude interval set in the
++// caller's nftables batch without calling Flush mid-transaction.
++func addStaticExcludeIPv4Set(nft *nftables.Conn, table *nftables.Table, prefixes []netip.Prefix) (*nftables.Set, error) {
++	var builder netipx.IPSetBuilder
++	for _, prefix := range prefixes {
++		if prefix.Addr().Is4() {
++			builder.AddPrefix(prefix)
++		}
++	}
++	ipSet, err := builder.IPSet()
++	if err != nil {
++		return nil, err
++	}
++	ranges := ipSet.Ranges()
++	if len(ranges) == 0 {
++		return nil, nil
++	}
++	elements := make([]nftables.SetElement, 0, len(ranges)*2)
++	for _, rr := range ranges {
++		elements = append(elements, nftables.SetElement{Key: rr.From().AsSlice()})
++		if endAddr := rr.To().Next(); endAddr.IsValid() {
++			elements = append(elements, nftables.SetElement{
++				Key:         endAddr.AsSlice(),
++				IntervalEnd: true,
++			})
++		}
++	}
++	set := &nftables.Set{
++		Table:    table,
++		ID:       9,
++		Name:     "inet4_route_exclude_static_set",
++		Interval: true,
++		KeyType:  nftables.TypeIPAddr,
++	}
++	if err := nft.AddSet(set, elements); err != nil {
++		return nil, err
++	}
++	return set, nil
++}
+diff --git a/interface_prefixes.go b/interface_prefixes.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/interface_prefixes.go
+@@ -0,0 +1,46 @@
++package tun
++
++import (
++	"fmt"
++	"net"
++	"net/netip"
++	"slices"
++)
++
++// InterfacePrefixes returns the configured IPv4 networks of explicitly chosen
++// LAN interfaces. Never infer LAN scope from default routes or overlay peers.
++func InterfacePrefixes(names []string) ([]netip.Prefix, error) {
++	var prefixes []netip.Prefix
++	for _, name := range names {
++		iface, err := net.InterfaceByName(name)
++		if err != nil {
++			return nil, fmt.Errorf("LAN interface %q: %w", name, err)
++		}
++		addresses, err := iface.Addrs()
++		if err != nil {
++			return nil, fmt.Errorf("LAN interface %q addresses: %w", name, err)
++		}
++		found := false
++		for _, address := range addresses {
++			prefix, err := netip.ParsePrefix(address.String())
++			if err != nil || !prefix.Addr().Is4() || !prefix.Addr().IsGlobalUnicast() || prefix.Bits() == 0 {
++				continue
++			}
++			found = true
++			prefix = prefix.Masked()
++			if !slices.Contains(prefixes, prefix) {
++				prefixes = append(prefixes, prefix)
++			}
++		}
++		if !found {
++			return nil, fmt.Errorf("LAN interface %q has no usable IPv4 prefix", name)
++		}
++	}
++	slices.SortFunc(prefixes, func(a, b netip.Prefix) int {
++		if order := a.Addr().Compare(b.Addr()); order != 0 {
++			return order
++		}
++		return a.Bits() - b.Bits()
++	})
++	return prefixes, nil
++}
+diff --git a/slim_mipstack_stub.go b/slim_mipstack_stub.go
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/slim_mipstack_stub.go
+@@ -0,0 +1,8 @@
++package tun
++
++func NewMipstack(options StackOptions) (Stack, error) {
++	if options.IncludeAllNetworks {
++		return nil, ErrIncludeAllNetworks
++	}
++	return NewSystem(options)
++}
+-- 
+2.51.0
