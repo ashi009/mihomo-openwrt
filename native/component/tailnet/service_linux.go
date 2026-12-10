@@ -304,7 +304,7 @@ func (d nativeDNS) ExchangeContext(ctx context.Context, q *D.Msg) (*D.Msg, error
 	if len(q.Question) != 1 {
 		return nil, fmt.Errorf("one DNS question required")
 	}
-	b, _, err := d.backend.QueryDNS(q.Question[0].Name, dnsmessage.Type(q.Question[0].Qtype))
+	b, _, err := d.backend.QueryDNS(ctx, q.Question[0].Name, dnsmessage.Type(q.Question[0].Qtype))
 	if err != nil {
 		return nil, err
 	}

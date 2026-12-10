@@ -1,0 +1,13 @@
+diff --git a/net/batching/conn.go b/net/batching/conn.go
+index 5c573aa..9a1b1e0 100644
+--- a/net/batching/conn.go
++++ b/net/batching/conn.go
+@@ -38,7 +38,7 @@ type ReceivedPacket struct {
+ 	MinimumReadBatchSize = udpGROCountMax
+ 	// MaximumWriteBatchSize is the maximum number of buffs accepted by
+ 	// [Conn.WriteBatchTo].
+-	MaximumWriteBatchSize = 128
++	MaximumWriteBatchSize = 64
+ 	// udpGROCountMax is the maximum number of datagrams the kernel will coalesce
+ 	// together to present in a single recvmmsg() slot.
+ 	udpGROCountMax = 64

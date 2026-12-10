@@ -49,7 +49,7 @@ func TestNativeSubnetAndMagicDNS(t *testing.T) {
 	stun, closeStun := stuntest.ServeWithPacketListener(t, nettype.Std{})
 	defer closeStun()
 	control := &testcontrol.Server{
-		DERPMap:        &tailcfg.DERPMap{Regions: map[int]*tailcfg.DERPRegion{1: {RegionID: 1, RegionCode: "test", Nodes: []*tailcfg.DERPNode{{Name: "t1", RegionID: 1, HostName: "127.0.0.1", IPv4: "127.0.0.1", IPv6: "none", STUNPort: stun.Port, STUNTestIP: "127.0.0.1", DERPPort: relay.Listener.Addr().(*net.TCPAddr).Port, InsecureForTests: true}}}}},
+		DERPMap:        &tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{1: {RegionID: 1, RegionCode: "test", Nodes: []*tailcfg.DERPNode{{Name: "t1", RegionID: 1, HostName: "127.0.0.1", IPv4: "127.0.0.1", IPv6: "none", STUNPort: stun.Port, STUNTestIP: "127.0.0.1", DERPPort: relay.Listener.Addr().(*net.TCPAddr).Port, InsecureForTests: true}}}}},
 		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
 		MagicDNSDomain: "probe.ts.net", Logf: logger.Discard,
 	}
