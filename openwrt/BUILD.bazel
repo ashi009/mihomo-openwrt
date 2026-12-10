@@ -1,0 +1,30 @@
+load("//openwrt:apk.bzl", "openwrt_apk")
+
+exports_files(
+    [
+        "apk-hooks.sh",
+        "mihomo-firewall",
+        "mihomo.init",
+        "mihomo.keep",
+        "tailnet-firewall.uci",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+openwrt_apk(
+    name = "mihomo_apk_arm64",
+    arch = "aarch64_cortex-a53",
+    binary = "//:mihomo_linux_arm64",
+    out = "mihomo-native-aarch64_cortex-a53.apk",
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)
+
+openwrt_apk(
+    name = "mihomo_apk_mipsel",
+    arch = "mipsel_24kc",
+    binary = "//:mihomo_linux_mipsle",
+    out = "mihomo-native-mipsel_24kc.apk",
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)

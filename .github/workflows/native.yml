@@ -33,84 +33,44 @@ jobs:
           bazelisk-cache: true
           disk-cache: ${{ github.workflow }}
           repository-cache: true
-      - name: Install Jsonnet
-        run: sudo apt-get update && sudo apt-get install -y jsonnet
-      - name: Build and exercise native backend and capture
-        shell: bash
+      - name: Test and build release artifacts
         run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/native"
-          tests/linux/run.sh "$RUNNER_TEMP/native" 2>&1 | tee "$RUNNER_TEMP/native/linux-tests.log"
-          "$RUNNER_TEMP/native/mihomo" -v | tee "$RUNNER_TEMP/native/version.txt"
-          sha256sum "$RUNNER_TEMP/native/mihomo" > "$RUNNER_TEMP/native/SHA256SUMS"
-      - name: Package and exercise APK lifecycle
-        run: |
-          package=$(scripts/package-native.sh "$RUNNER_TEMP/native/mihomo" "$RUNNER_TEMP/native")
-          tests/openwrt/package.sh "$package"
-      - name: Build and package mipsel APK
-        run: |
-          mkdir -p "$RUNNER_TEMP/native/mipsel"
-          bazel build //:mihomo_linux_mipsle
-          cp -f "$(bazel cquery --output=files //:mihomo_linux_mipsle)" "$RUNNER_TEMP/native/mipsel/mihomo"
-          chmod 755 "$RUNNER_TEMP/native/mipsel/mihomo"
-          file "$RUNNER_TEMP/native/mipsel/mihomo" | tee /dev/stderr | grep -q 'MIPS, MIPS32'
-          scripts/package-native.sh "$RUNNER_TEMP/native/mipsel/mihomo" "$RUNNER_TEMP/native/mipsel" mipsel_24kc
+          bazel test \
+            //tests/... \
+            @com_github_metacubex_mihomo//dns:dns_test \
+            @com_github_metacubex_mihomo//tunnel:tunnel_test \
+            @com_tailscale//net/dnscache:dnscache_test && \
+          bazel build --config=release //release:all
       - name: Report binary size
         if: always()
         shell: bash
         run: |
-          summarize_arch() {
-            local dir=$1 heading=$2
-            if [ ! -f "$dir/mihomo" ]; then
-              return 0
+          for dir in bazel-bin/release/arm64 bazel-bin/release/mipsel; do
+            if [ -f "$dir/size.md" ]; then
+              cat "$dir/size.md" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
-            gzip -n -9 -c "$dir/mihomo" > "$dir/mihomo.gz"
-            python3 - "$dir" "$heading" <<'PY'
-          import hashlib, json, pathlib, sys
-          work, heading = pathlib.Path(sys.argv[1]), sys.argv[2]
-          files = []
-          for name in ['mihomo', 'mihomo.gz'] + sorted(p.name for p in work.glob('*.apk')):
-              data = (work / name).read_bytes()
-              files.append({'file': name, 'bytes': len(data), 'mib': round(len(data) / 2**20, 3), 'sha256': hashlib.sha256(data).hexdigest()})
-          (work / 'size.json').write_text(json.dumps(files, indent=2) + '\n')
-          rows = ['| Artifact | Bytes | MiB |', '|---|---:|---:|']
-          rows += [f'| {f["file"]} | {f["bytes"]:,} | {f["mib"]:.3f} |' for f in files]
-          (work / 'size.md').write_text(f'{heading}\n\n' + '\n'.join(rows) + '\n')
-          (work / 'SHA256SUMS').write_text(''.join(f'{f["sha256"]}  {f["file"]}\n' for f in files))
-          PY
-            cat "$dir/size.md" | tee -a "$GITHUB_STEP_SUMMARY"
-          }
-          work="$RUNNER_TEMP/native"
-          if [ ! -f "$work/mihomo" ]; then
-            echo 'Native binary was not produced; see the failed build/preparation step.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          summarize_arch "$work" 'Native ARM64 build, stripped with `-s -w`; gzip uses `-n -9`.'
-          summarize_arch "$work/mipsel" 'Native MIPSLE (`mipsel_24kc`, `+tailnet`) build, stripped with `-s -w`; gzip uses `-n -9`.'
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-linux-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/native/mihomo
-            ${{ runner.temp }}/native/mihomo.gz
-            ${{ runner.temp }}/native/*.apk
-            ${{ runner.temp }}/native/size.json
-            ${{ runner.temp }}/native/size.md
-            ${{ runner.temp }}/native/runtime-deps.txt
-            ${{ runner.temp }}/native/linux-tests.log
-            ${{ runner.temp }}/native/version.txt
-            ${{ runner.temp }}/native/SHA256SUMS
+            bazel-bin/release/arm64/mihomo
+            bazel-bin/release/arm64/mihomo.gz
+            bazel-bin/release/arm64/*.apk
+            bazel-bin/release/arm64/size.json
+            bazel-bin/release/arm64/size.md
+            bazel-bin/release/arm64/SHA256SUMS
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-linux-mipsel-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/native/mipsel/mihomo
-            ${{ runner.temp }}/native/mipsel/mihomo.gz
-            ${{ runner.temp }}/native/mipsel/*.apk
-            ${{ runner.temp }}/native/mipsel/size.json
-            ${{ runner.temp }}/native/mipsel/size.md
-            ${{ runner.temp }}/native/mipsel/SHA256SUMS
+            bazel-bin/release/mipsel/mihomo
+            bazel-bin/release/mipsel/mihomo.gz
+            bazel-bin/release/mipsel/*.apk
+            bazel-bin/release/mipsel/size.json
+            bazel-bin/release/mipsel/size.md
+            bazel-bin/release/mipsel/SHA256SUMS
           if-no-files-found: ignore

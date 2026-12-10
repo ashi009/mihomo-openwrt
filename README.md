@@ -19,8 +19,8 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 当前包未签名。安装会注册、启用 procd 服务；存在配置时自动启动。
 升级会重启原本运行的服务，保持主动停止的服务不启动。
 包不包含私有配置、订阅或身份状态，卸载也不删除这些数据。
-包定义和生命周期行为分别由 [打包脚本](scripts/package-native.sh) 和
-[APK hooks](openwrt/apk-hooks.sh) 管理。
+包定义和生命周期行为分别由 [APK 打包规则](openwrt/apk.bzl) 和
+[APK hooks](openwrt/apk-hooks.sh) 管理（通过 `bazel build --config=release //release:all` 构建）。
 
 从旧服务迁移时，先停止 ShellCrash 和 Tailscale，将需要的规则、订阅、UI 缓存
 移到 `/etc/mihomo`，将原 Tailscale 状态目录移到配置指定的 `state-dir`。
