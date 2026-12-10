@@ -55,8 +55,6 @@ jobs:
         with:
           name: native-linux-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            bazel-bin/release/arm64/mihomo
-            bazel-bin/release/arm64/mihomo.gz
             bazel-bin/release/arm64/*.apk
             bazel-bin/release/arm64/size.json
             bazel-bin/release/arm64/size.md
@@ -67,8 +65,6 @@ jobs:
         with:
           name: native-linux-mipsel-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            bazel-bin/release/mipsel/mihomo
-            bazel-bin/release/mipsel/mihomo.gz
             bazel-bin/release/mipsel/*.apk
             bazel-bin/release/mipsel/size.json
             bazel-bin/release/mipsel/size.md
