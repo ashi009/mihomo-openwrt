@@ -47,19 +47,27 @@ jobs:
         run: |
           package=$(scripts/package-native.sh "$RUNNER_TEMP/native/mihomo" "$RUNNER_TEMP/native")
           tests/openwrt/package.sh "$package"
+      - name: Build and package mipsel APK
+        run: |
+          mkdir -p "$RUNNER_TEMP/native/mipsel"
+          bazel build //:mihomo_linux_mipsle
+          cp -f "$(bazel cquery --output=files //:mihomo_linux_mipsle)" "$RUNNER_TEMP/native/mipsel/mihomo"
+          chmod 755 "$RUNNER_TEMP/native/mipsel/mihomo"
+          file "$RUNNER_TEMP/native/mipsel/mihomo" | tee /dev/stderr | grep -q 'MIPS, MIPS32'
+          scripts/package-native.sh "$RUNNER_TEMP/native/mipsel/mihomo" "$RUNNER_TEMP/native/mipsel" mipsel
       - name: Report binary size
         if: always()
         shell: bash
         run: |
-          work="$RUNNER_TEMP/native"
-          if [ ! -f "$work/mihomo" ]; then
-            echo 'Native binary was not produced; see the failed build/preparation step.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          gzip -n -9 -c "$work/mihomo" > "$work/mihomo.gz"
-          python3 - "$work" <<'PY'
+          summarize_arch() {
+            local dir=$1 heading=$2
+            if [ ! -f "$dir/mihomo" ]; then
+              return 0
+            fi
+            gzip -n -9 -c "$dir/mihomo" > "$dir/mihomo.gz"
+            python3 - "$dir" "$heading" <<'PY'
           import hashlib, json, pathlib, sys
-          work = pathlib.Path(sys.argv[1])
+          work, heading = pathlib.Path(sys.argv[1]), sys.argv[2]
           files = []
           for name in ['mihomo', 'mihomo.gz'] + sorted(p.name for p in work.glob('*.apk')):
               data = (work / name).read_bytes()
@@ -67,10 +75,18 @@ jobs:
           (work / 'size.json').write_text(json.dumps(files, indent=2) + '\n')
           rows = ['| Artifact | Bytes | MiB |', '|---|---:|---:|']
           rows += [f'| {f["file"]} | {f["bytes"]:,} | {f["mib"]:.3f} |' for f in files]
-          (work / 'size.md').write_text('Native ARM64 build, stripped with `-s -w`; gzip uses `-n -9`.\n\n' + '\n'.join(rows) + '\n')
+          (work / 'size.md').write_text(f'{heading}\n\n' + '\n'.join(rows) + '\n')
           (work / 'SHA256SUMS').write_text(''.join(f'{f["sha256"]}  {f["file"]}\n' for f in files))
           PY
-          cat "$work/size.md" | tee -a "$GITHUB_STEP_SUMMARY"
+            cat "$dir/size.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          work="$RUNNER_TEMP/native"
+          if [ ! -f "$work/mihomo" ]; then
+            echo 'Native binary was not produced; see the failed build/preparation step.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          summarize_arch "$work" 'Native ARM64 build, stripped with `-s -w`; gzip uses `-n -9`.'
+          summarize_arch "$work/mipsel" 'Native MIPSLE (`mipsel`, `+tailnet`) build, stripped with `-s -w`; gzip uses `-n -9`.'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -85,4 +101,16 @@ jobs:
             ${{ runner.temp }}/native/linux-tests.log
             ${{ runner.temp }}/native/version.txt
             ${{ runner.temp }}/native/SHA256SUMS
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-linux-mipsel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native/mipsel/mihomo
+            ${{ runner.temp }}/native/mipsel/mihomo.gz
+            ${{ runner.temp }}/native/mipsel/*.apk
+            ${{ runner.temp }}/native/mipsel/size.json
+            ${{ runner.temp }}/native/mipsel/size.md
+            ${{ runner.temp }}/native/mipsel/SHA256SUMS
           if-no-files-found: ignore
