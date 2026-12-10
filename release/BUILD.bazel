@@ -17,13 +17,3 @@ release_bundle(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
 )
-
-filegroup(
-    name = "all",
-    srcs = [
-        ":arm64",
-        ":mipsel",
-    ],
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//visibility:public"],
-)
