@@ -3,7 +3,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 exports_files(
     ["Dockerfile"],
-    visibility = ["//tests/openwrt:__pkg__"],
+    visibility = ["//openwrt:__pkg__"],
 )
 
 jsonnet_to_json(

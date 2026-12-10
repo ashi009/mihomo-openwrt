@@ -2,7 +2,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-spec = importlib.util.spec_from_file_location('upstream', Path(__file__).resolve().parents[2] / 'scripts/update-upstream.py')
+spec = importlib.util.spec_from_file_location('upstream', Path(__file__).resolve().parent / 'update-upstream.py')
 u = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(u)
 
@@ -42,7 +42,7 @@ class UpstreamTests(unittest.TestCase):
         updated, path, report, body, branch = u.render(pin, {'sha': new},
             {'files': [{'filename': 'main.go'}]}, commits,
             'require (\n github.com/metacubex/sing-tun v0.4.29\n)',
-            u.mihomo_patch_paths(Path(__file__).resolve().parents[2]), 'ashi009/mihomo-openwrt')
+            u.mihomo_patch_paths(Path(__file__).resolve().parents[1]), 'ashi009/mihomo-openwrt')
         self.assertEqual(updated['revision'], new)
         self.assertEqual(updated['dependencies']['github.com/metacubex/sing-tun'], 'v0.4.29')
         self.assertEqual(pin['revision'], old)
@@ -66,7 +66,7 @@ class UpstreamTests(unittest.TestCase):
         self.assertNotIn('body', line)
 
     def test_module_and_gomod_single_source_of_truth(self):
-        root = Path(__file__).resolve().parents[2]
+        root = Path(__file__).resolve().parents[1]
         pin = u.load_pin(root)
         self.assertRegex(pin['revision'], r'^[0-9a-f]{40}$')
         self.assertRegex(pin['sha256'], r'^[0-9a-f]{64}$')

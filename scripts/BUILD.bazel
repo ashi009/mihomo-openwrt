@@ -1,4 +1,23 @@
-exports_files([
-    "provision-tailnet.py",
-    "update-upstream.py",
-])
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "test_provision",
+    srcs = ["test_provision.py"],
+    data = [
+        "provision-tailnet.py",
+        "//:go.mod",
+    ],
+    main = "test_provision.py",
+)
+
+py_test(
+    name = "test_upstream",
+    srcs = ["test_upstream.py"],
+    data = [
+        "update-upstream.py",
+        "//:MODULE.bazel",
+        "//:go.mod",
+        "//patches:all_patches",
+    ],
+    main = "test_upstream.py",
+)

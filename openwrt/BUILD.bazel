@@ -1,5 +1,6 @@
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_filegroup", "pkg_files")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//openwrt:apk.bzl", "apk_toolchain", "openwrt_apk")
 
 exports_files(
@@ -8,11 +9,6 @@ exports_files(
         "tailnet-firewall.uci",
     ],
     visibility = ["//tests/linux:__pkg__"],
-)
-
-exports_files(
-    ["mihomo.init"],
-    visibility = ["//tests/openwrt:__pkg__"],
 )
 
 toolchain_type(
@@ -141,3 +137,21 @@ pkg_filegroup(
         ("mihomo_apk_mipsel", "mihomo_bin_mipsel", "mipsel_24kc", "//:mihomo_linux_mipsle"),
     ]
 ]
+
+sh_test(
+    name = "apk_lifecycle_test",
+    size = "large",
+    srcs = ["package_test.sh"],
+    args = [
+        "$(location :mihomo_apk_arm64)",
+        "$(location mihomo.init)",
+        "$(location //tests/linux:Dockerfile)",
+    ],
+    data = [
+        ":mihomo_apk_arm64",
+        "mihomo.init",
+        "//tests/linux:Dockerfile",
+    ],
+    tags = ["local"],
+    target_compatible_with = ["@platforms//os:linux"],
+)

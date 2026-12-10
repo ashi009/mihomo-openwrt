@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-repo=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 package=${1:?usage: package.sh APK_FILE [INIT_SCRIPT] [DOCKERFILE]}
 init_script=${2:-$repo/openwrt/mihomo.init}
 dockerfile=${3:-$repo/tests/linux/Dockerfile}
