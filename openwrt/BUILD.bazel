@@ -1,15 +1,53 @@
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_filegroup", "pkg_files")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//openwrt:apk.bzl", "openwrt_apk")
+load("//openwrt:apk.bzl", "apk_toolchain", "openwrt_apk")
 
 exports_files(
     [
-        "apk-hooks.sh",
         "mihomo-firewall",
-        "mihomo.init",
-        "mihomo.keep",
         "tailnet-firewall.uci",
     ],
+    visibility = ["//tests/linux:__pkg__"],
+)
+
+exports_files(
+    ["mihomo.init"],
+    visibility = ["//tests/openwrt:__pkg__"],
+)
+
+toolchain_type(
+    name = "apk_toolchain_type",
     visibility = ["//visibility:public"],
+)
+
+apk_toolchain(
+    name = "apk_linux_arm64_impl",
+    apk = "@apk_tools_linux_arm64//:sbin/apk.static",
+)
+
+toolchain(
+    name = "apk_linux_arm64_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+    toolchain = ":apk_linux_arm64_impl",
+    toolchain_type = ":apk_toolchain_type",
+)
+
+apk_toolchain(
+    name = "apk_linux_amd64_impl",
+    apk = "@apk_tools_linux_amd64//:sbin/apk.static",
+)
+
+toolchain(
+    name = "apk_linux_amd64_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    toolchain = ":apk_linux_amd64_impl",
+    toolchain_type = ":apk_toolchain_type",
 )
 
 sh_binary(
@@ -18,42 +56,88 @@ sh_binary(
     visibility = ["//visibility:public"],
 )
 
-_MIHOMO_COMMON_FILES = {
-    ":mihomo-firewall": "0755:/usr/libexec/mihomo-firewall",
-    ":mihomo.init": "0755:/etc/init.d/mihomo",
-    ":tailnet-firewall.uci": "0644:/usr/share/mihomo/tailnet-firewall.uci",
-    ":mihomo.keep": "0644:/lib/upgrade/keep.d/mihomo",
-}
+pkg_files(
+    name = "mihomo_libexec_files",
+    srcs = ["mihomo-firewall"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/usr/libexec",
+)
+
+pkg_files(
+    name = "mihomo_init_files",
+    srcs = ["mihomo.init"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/etc/init.d",
+    renames = {"mihomo.init": "mihomo"},
+)
+
+pkg_files(
+    name = "mihomo_share_files",
+    srcs = ["tailnet-firewall.uci"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "/usr/share/mihomo",
+)
+
+pkg_files(
+    name = "mihomo_keep_files",
+    srcs = ["mihomo.keep"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "/lib/upgrade/keep.d",
+    renames = {"mihomo.keep": "mihomo"},
+)
+
+pkg_filegroup(
+    name = "mihomo_common_files",
+    srcs = [
+        ":mihomo_init_files",
+        ":mihomo_keep_files",
+        ":mihomo_libexec_files",
+        ":mihomo_share_files",
+    ],
+)
 
 [
-    openwrt_apk(
-        name = target_name,
-        arch = arch,
-        depends = [
-            "busybox",
-            "uci",
-            "procd",
-            "kmod-tun",
-            "nftables",
-            "firewall4",
-            "ip-full",
-            "ca-bundle",
-            "!mihomo",
-            "!tailscale",
-        ],
-        description = "Mihomo with native Tailscale subnet routing and scoped interception",
-        files = _MIHOMO_COMMON_FILES | {bin_target: "0755:/usr/bin/mihomo"},
-        hooks = ":apk-hooks.sh",
-        license = "GPL-3.0-or-later",
-        origin = "mihomo-openwrt",
-        out = "mihomo-native-%s.apk" % arch,
-        pkg_name = "mihomo-native",
-        target_compatible_with = ["@platforms//os:linux"],
-        url = "https://github.com/ashi009/mihomo-openwrt",
-        visibility = ["//visibility:public"],
+    (
+        pkg_files(
+            name = bin_pkg_name,
+            srcs = [bin_target],
+            attributes = pkg_attributes(mode = "0755"),
+            prefix = "/usr/bin",
+            renames = {bin_target: "mihomo"},
+            target_compatible_with = ["@platforms//os:linux"],
+        ),
+        openwrt_apk(
+            name = target_name,
+            srcs = [
+                ":mihomo_common_files",
+                ":" + bin_pkg_name,
+            ],
+            arch = arch,
+            depends = [
+                "busybox",
+                "uci",
+                "procd",
+                "kmod-tun",
+                "nftables",
+                "firewall4",
+                "ip-full",
+                "ca-bundle",
+                "!mihomo",
+                "!tailscale",
+            ],
+            description = "Mihomo with native Tailscale subnet routing and scoped interception",
+            hooks = ":apk-hooks.sh",
+            license = "GPL-3.0-or-later",
+            origin = "mihomo-openwrt",
+            out = "mihomo-native-%s.apk" % arch,
+            pkg_name = "mihomo-native",
+            target_compatible_with = ["@platforms//os:linux"],
+            url = "https://github.com/ashi009/mihomo-openwrt",
+            visibility = ["//visibility:public"],
+        ),
     )
-    for target_name, arch, bin_target in [
-        ("mihomo_apk_arm64", "aarch64_cortex-a53", "//:mihomo_linux_arm64"),
-        ("mihomo_apk_mipsel", "mipsel_24kc", "//:mihomo_linux_mipsle"),
+    for target_name, bin_pkg_name, arch, bin_target in [
+        ("mihomo_apk_arm64", "mihomo_bin_arm64", "aarch64_cortex-a53", "//:mihomo_linux_arm64"),
+        ("mihomo_apk_mipsel", "mihomo_bin_mipsel", "mipsel_24kc", "//:mihomo_linux_mipsle"),
     ]
 ]

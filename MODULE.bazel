@@ -21,6 +21,7 @@ single_version_override(
 )
 
 bazel_dep(name = "rules_jsonnet", version = "0.7.2")
+bazel_dep(name = "rules_pkg", version = "1.0.1")
 bazel_dep(name = "rules_python", version = "1.5.1")
 bazel_dep(name = "rules_shell", version = "0.4.1")
 
@@ -40,6 +41,11 @@ http_archive(
     sha256 = "2f09bd13af3e6c215ec26c4520b38c33013a5700a0e99a6d6625f9a1a3722a8e",
     type = "tar.gz",
     urls = ["https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-3.0.11-r0.apk"],
+)
+
+register_toolchains(
+    "//openwrt:apk_linux_arm64_toolchain",
+    "//openwrt:apk_linux_amd64_toolchain",
 )
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")

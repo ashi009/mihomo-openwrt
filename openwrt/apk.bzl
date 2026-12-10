@@ -1,12 +1,49 @@
-"""Hermetic OpenWrt APK v3 packaging rule using static apk-tools."""
+"""Hermetic OpenWrt APK v3 packaging rule using an apk toolchain and rules_pkg."""
+
+load("@rules_pkg//pkg:providers.bzl", "PackageFilegroupInfo", "PackageFilesInfo")
+
+def _apk_toolchain_impl(ctx):
+    return [platform_common.ToolchainInfo(
+        apk = ctx.file.apk,
+    )]
+
+apk_toolchain = rule(
+    implementation = _apk_toolchain_impl,
+    attrs = {
+        "apk": attr.label(
+            allow_single_file = True,
+            cfg = "exec",
+            executable = True,
+            mandatory = True,
+        ),
+    },
+)
+
+def _collect_package_files(srcs):
+    entries = {}
+    for target in srcs:
+        if PackageFilesInfo in target:
+            pfi_list = [target[PackageFilesInfo]]
+        elif PackageFilegroupInfo in target:
+            pfi_list = [pfi for pfi, _ in target[PackageFilegroupInfo].pkg_files]
+        else:
+            fail("openwrt_apk srcs must provide PackageFilesInfo or PackageFilegroupInfo: %s" % target.label)
+        for pfi in pfi_list:
+            mode = pfi.attributes.get("mode", "0644")
+            for dest, src in pfi.dest_src_map.items():
+                norm_dest = "/" + dest.lstrip("/")
+                if norm_dest in entries:
+                    fail("duplicate destination path in openwrt_apk: %s" % norm_dest)
+                entries[norm_dest] = (mode, src)
+    return entries
 
 def _openwrt_apk_impl(ctx):
+    apk_bin = ctx.toolchains["//openwrt:apk_toolchain_type"].apk
     out = ctx.actions.declare_file(ctx.attr.out or (ctx.attr.name + ".apk"))
     args = ctx.actions.args()
     inputs = [ctx.info_file]
 
-    args.add("--apk-arm64", ctx.file._apk_arm64)
-    args.add("--apk-amd64", ctx.file._apk_amd64)
+    args.add("--apk", apk_bin)
     args.add("--status", ctx.info_file)
     args.add("--out", out)
     args.add("--name", ctx.attr.pkg_name)
@@ -20,13 +57,11 @@ def _openwrt_apk_impl(ctx):
     if ctx.attr.depends:
         args.add("--depends", " ".join(ctx.attr.depends))
 
-    for target, spec in sorted(ctx.attr.files.items(), key = lambda item: item[1]):
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("openwrt_apk files entries must produce exactly one file: %s" % target.label)
-        src = files[0]
+    entries = _collect_package_files(ctx.attr.srcs)
+    for dest in sorted(entries.keys()):
+        mode, src = entries[dest]
         inputs.append(src)
-        args.add("--file", "%s:%s" % (spec, src.path))
+        args.add("--file", "%s:%s:%s" % (mode, dest, src.path))
 
     if ctx.file.hooks:
         inputs.append(ctx.file.hooks)
@@ -38,7 +73,7 @@ def _openwrt_apk_impl(ctx):
         executable = ctx.executable._mkpkg,
         arguments = [args],
         inputs = inputs,
-        tools = [ctx.file._apk_arm64, ctx.file._apk_amd64],
+        tools = [apk_bin],
         outputs = [out],
         mnemonic = "OpenWrtMkpkg",
         progress_message = "Packaging OpenWrt APK %s (%s)" % (out.short_path, ctx.attr.arch),
@@ -51,10 +86,6 @@ openwrt_apk = rule(
         "arch": attr.string(mandatory = True),
         "depends": attr.string_list(default = []),
         "description": attr.string(mandatory = True),
-        "files": attr.label_keyed_string_dict(
-            allow_files = True,
-            mandatory = True,
-        ),
         "hook_events": attr.string_list(default = [
             "pre-install",
             "post-install",
@@ -67,23 +98,19 @@ openwrt_apk = rule(
         "origin": attr.string(default = ""),
         "out": attr.string(),
         "pkg_name": attr.string(mandatory = True),
+        "srcs": attr.label_list(
+            mandatory = True,
+            providers = [
+                [PackageFilesInfo],
+                [PackageFilegroupInfo],
+            ],
+        ),
         "url": attr.string(default = ""),
-        "_apk_amd64": attr.label(
-            allow_single_file = True,
-            cfg = "exec",
-            default = Label("@apk_tools_linux_amd64//:sbin/apk.static"),
-            executable = True,
-        ),
-        "_apk_arm64": attr.label(
-            allow_single_file = True,
-            cfg = "exec",
-            default = Label("@apk_tools_linux_arm64//:sbin/apk.static"),
-            executable = True,
-        ),
         "_mkpkg": attr.label(
             cfg = "exec",
             default = Label("//openwrt:mkpkg"),
             executable = True,
         ),
     },
+    toolchains = ["//openwrt:apk_toolchain_type"],
 )

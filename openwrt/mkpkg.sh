@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-apk_arm64=""
-apk_amd64=""
+apk_bin=""
 status=""
 out=""
 pkg_name=""
@@ -18,8 +17,7 @@ declare -a hook_events=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --apk-arm64) apk_arm64=$2; shift 2 ;;
-        --apk-amd64) apk_amd64=$2; shift 2 ;;
+        --apk) apk_bin=$2; shift 2 ;;
         --status) status=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
         --name) pkg_name=$2; shift 2 ;;
@@ -36,20 +34,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-: "${apk_arm64:?missing --apk-arm64}"
-: "${apk_amd64:?missing --apk-amd64}"
+: "${apk_bin:?missing --apk}"
 : "${status:?missing --status}"
 : "${out:?missing --out}"
 : "${pkg_name:?missing --name}"
 : "${arch:?missing --arch}"
 : "${description:?missing --description}"
 : "${license:?missing --license}"
-
-case "$(uname -m)" in
-    aarch64|arm64) apk_bin="$apk_arm64" ;;
-    x86_64|amd64) apk_bin="$apk_amd64" ;;
-    *) echo "unsupported host architecture for apk.static: $(uname -m)" >&2; exit 1 ;;
-esac
 
 revision=$(awk '$1 == "STABLE_REPO_COMMIT" {print $2; exit}' "$status")
 epoch=$(awk '$1 == "STABLE_REPO_COMMIT_EPOCH" {print $2; exit}' "$status")
