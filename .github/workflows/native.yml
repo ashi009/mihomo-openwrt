@@ -17,7 +17,7 @@ on:
         required: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   linux:
@@ -33,40 +33,41 @@ jobs:
           bazelisk-cache: true
           disk-cache: ${{ github.workflow }}
           repository-cache: true
-      - name: Test and build release artifacts
+      - name: Test and build APKs
         run: |
           bazel test \
             //tests/... \
             @com_github_metacubex_mihomo//dns:dns_test \
             @com_github_metacubex_mihomo//tunnel:tunnel_test \
             @com_tailscale//net/dnscache:dnscache_test && \
-          bazel build --config=release //release:all
-      - name: Report binary size
-        if: always()
-        shell: bash
+          bazel build --config=release \
+            //openwrt:mihomo_apk_arm64 \
+            //openwrt:mihomo_apk_mipsel
+      - name: Upload PR APK artifacts
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-apks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bazel-bin/openwrt/mihomo-native-*.apk
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          for dir in bazel-bin/release/arm64 bazel-bin/release/mipsel; do
-            if [ -f "$dir/size.md" ]; then
-              cat "$dir/size.md" | tee -a "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-linux-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            bazel-bin/release/arm64/*.apk
-            bazel-bin/release/arm64/size.json
-            bazel-bin/release/arm64/size.md
-            bazel-bin/release/arm64/SHA256SUMS
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-linux-mipsel-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            bazel-bin/release/mipsel/*.apk
-            bazel-bin/release/mipsel/size.json
-            bazel-bin/release/mipsel/size.md
-            bazel-bin/release/mipsel/SHA256SUMS
-          if-no-files-found: ignore
+          epoch=$(git show -s --format=%ct HEAD)
+          short=$(git rev-parse --short=12 HEAD)
+          tag="v0.${epoch}-${short}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber \
+              bazel-bin/openwrt/mihomo-native-aarch64_cortex-a53.apk \
+              bazel-bin/openwrt/mihomo-native-mipsel_24kc.apk
+          else
+            gh release create "$tag" \
+              --target "$GITHUB_SHA" \
+              --title "$tag" \
+              --latest \
+              --generate-notes \
+              bazel-bin/openwrt/mihomo-native-aarch64_cortex-a53.apk \
+              bazel-bin/openwrt/mihomo-native-mipsel_24kc.apk
+          fi

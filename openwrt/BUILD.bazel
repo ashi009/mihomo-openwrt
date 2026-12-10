@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//openwrt:apk.bzl", "openwrt_apk")
 
 exports_files(
@@ -11,20 +12,48 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-openwrt_apk(
-    name = "mihomo_apk_arm64",
-    arch = "aarch64_cortex-a53",
-    binary = "//:mihomo_linux_arm64",
-    out = "mihomo-native-aarch64_cortex-a53.apk",
-    target_compatible_with = ["@platforms//os:linux"],
+sh_binary(
+    name = "mkpkg",
+    srcs = ["mkpkg.sh"],
     visibility = ["//visibility:public"],
 )
 
-openwrt_apk(
-    name = "mihomo_apk_mipsel",
-    arch = "mipsel_24kc",
-    binary = "//:mihomo_linux_mipsle",
-    out = "mihomo-native-mipsel_24kc.apk",
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//visibility:public"],
-)
+_MIHOMO_COMMON_FILES = {
+    ":mihomo-firewall": "0755:/usr/libexec/mihomo-firewall",
+    ":mihomo.init": "0755:/etc/init.d/mihomo",
+    ":tailnet-firewall.uci": "0644:/usr/share/mihomo/tailnet-firewall.uci",
+    ":mihomo.keep": "0644:/lib/upgrade/keep.d/mihomo",
+}
+
+[
+    openwrt_apk(
+        name = target_name,
+        arch = arch,
+        depends = [
+            "busybox",
+            "uci",
+            "procd",
+            "kmod-tun",
+            "nftables",
+            "firewall4",
+            "ip-full",
+            "ca-bundle",
+            "!mihomo",
+            "!tailscale",
+        ],
+        description = "Mihomo with native Tailscale subnet routing and scoped interception",
+        files = _MIHOMO_COMMON_FILES | {bin_target: "0755:/usr/bin/mihomo"},
+        hooks = ":apk-hooks.sh",
+        license = "GPL-3.0-or-later",
+        origin = "mihomo-openwrt",
+        out = "mihomo-native-%s.apk" % arch,
+        pkg_name = "mihomo-native",
+        target_compatible_with = ["@platforms//os:linux"],
+        url = "https://github.com/ashi009/mihomo-openwrt",
+        visibility = ["//visibility:public"],
+    )
+    for target_name, arch, bin_target in [
+        ("mihomo_apk_arm64", "aarch64_cortex-a53", "//:mihomo_linux_arm64"),
+        ("mihomo_apk_mipsel", "mipsel_24kc", "//:mihomo_linux_mipsle"),
+    ]
+]

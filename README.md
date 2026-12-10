@@ -6,9 +6,9 @@ Zashboard 提供运行界面。无需 ShellCrash 或独立 Tailscale/LuCI 应用
 
 ## 安装
 
-[Native Linux CI](../../actions/workflows/native.yml) 的构建产物包含 ARM64 裸二进制、
-APK、校验和及体积报告。APK 面向使用 APK 3 的 OpenWrt/ImmortalWrt；
-目前不提供 opkg/IPK 包。
+[GitHub Releases](../../releases) 直接分发 `aarch64_cortex-a53` 和 `mipsel_24kc`
+`.apk` 包，Release 页面自带 SHA-256 校验值；不再单独生成校验清单或裸二进制压缩包。
+APK 面向使用 APK 3 的 OpenWrt/ImmortalWrt；目前不提供 opkg/IPK 包。
 
 先把生成的配置放到 `/etc/mihomo/config.yaml`，再安装下载的 APK：
 
@@ -19,8 +19,9 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 当前包未签名。安装会注册、启用 procd 服务；存在配置时自动启动。
 升级会重启原本运行的服务，保持主动停止的服务不启动。
 包不包含私有配置、订阅或身份状态，卸载也不删除这些数据。
-包定义和生命周期行为分别由 [APK 打包规则](openwrt/apk.bzl) 和
-[APK hooks](openwrt/apk-hooks.sh) 管理（通过 `bazel build --config=release //release:all` 构建）。
+包定义和生命周期行为分别由 [APK 打包规则](openwrt/apk.bzl)、
+[打包脚本](openwrt/mkpkg.sh) 和 [APK hooks](openwrt/apk-hooks.sh) 管理
+（通过 `bazel build --config=release //openwrt:mihomo_apk_arm64 //openwrt:mihomo_apk_mipsel` 构建）。
 
 从旧服务迁移时，先停止 ShellCrash 和 Tailscale，将需要的规则、订阅、UI 缓存
 移到 `/etc/mihomo`，将原 Tailscale 状态目录移到配置指定的 `state-dir`。
@@ -90,7 +91,4 @@ python3 scripts/provision-tailnet.py provision.json secrets/tailnet.key
 
 [上游更新 workflow](.github/workflows/upstream.yml) 按需触发，生成含 changelog 的 PR，
 不定时运行，也不自动合并。Native CI 验证 Linux 路由/DNS、APK 安装与升级生命周期，
-并报告裸二进制、gzip 和 APK 的大小。
-
-旧 ShellCrash 用的 [latest release](../../releases/tag/latest) 仍保留手动发布；
-它与原生服务 APK 是不同产物。
+并在合并 `main` 时直接发布包含两架构 `.apk` 的 GitHub Release。
