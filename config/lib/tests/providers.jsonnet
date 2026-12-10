@@ -1,10 +1,10 @@
-local mihomo = import 'lib/mihomo.libsonnet';
+local mihomo = import 'config/lib/mihomo.libsonnet';
 
-local fallback = mihomo.Fallback { name: 'Fetch', proxies: ['DIRECT'] };
+local fallback = mihomo.Fallback { name: 'Fetch', proxies: [mihomo.DIRECT] };
 
 mihomo.finalize({
   proxies: {
-    sub: mihomo.Subscription { name: 'sub', url: 'https://example.com/sub', proxy: fallback },
+    sub: mihomo.Subscription { name: 'sub', url: 'https://example.com/sub', proxy: fallback.name },
     inline: mihomo.InlineProvider {
       name: 'inline',
       prefix: '🆘 ',

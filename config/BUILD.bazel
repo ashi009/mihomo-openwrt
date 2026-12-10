@@ -1,8 +1,0 @@
-load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
-
-jsonnet_library(
-    name = "lib",
-    imports = ["."],
-    visibility = ["//visibility:public"],
-    deps = ["//config/lib:mihomo"],
-)

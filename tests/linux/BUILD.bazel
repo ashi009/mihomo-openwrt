@@ -11,7 +11,7 @@ jsonnet_to_json(
     src = "config.jsonnet",
     outs = ["config.json"],
     visibility = ["//visibility:public"],
-    deps = ["//config:lib"],
+    deps = ["//config/lib:mihomo"],
 )
 
 jsonnet_to_json(
@@ -19,7 +19,7 @@ jsonnet_to_json(
     src = "capture.jsonnet",
     outs = ["capture.json"],
     visibility = ["//visibility:public"],
-    deps = ["//config:lib"],
+    deps = ["//config/lib:mihomo"],
 )
 
 sh_test(
