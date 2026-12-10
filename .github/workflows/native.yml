@@ -54,7 +54,7 @@ jobs:
           cp -f "$(bazel cquery --output=files //:mihomo_linux_mipsle)" "$RUNNER_TEMP/native/mipsel/mihomo"
           chmod 755 "$RUNNER_TEMP/native/mipsel/mihomo"
           file "$RUNNER_TEMP/native/mipsel/mihomo" | tee /dev/stderr | grep -q 'MIPS, MIPS32'
-          scripts/package-native.sh "$RUNNER_TEMP/native/mipsel/mihomo" "$RUNNER_TEMP/native/mipsel" mipsel
+          scripts/package-native.sh "$RUNNER_TEMP/native/mipsel/mihomo" "$RUNNER_TEMP/native/mipsel" mipsel_24kc
       - name: Report binary size
         if: always()
         shell: bash
@@ -86,7 +86,7 @@ jobs:
             exit 0
           fi
           summarize_arch "$work" 'Native ARM64 build, stripped with `-s -w`; gzip uses `-n -9`.'
-          summarize_arch "$work/mipsel" 'Native MIPSLE (`mipsel`, `+tailnet`) build, stripped with `-s -w`; gzip uses `-n -9`.'
+          summarize_arch "$work/mipsel" 'Native MIPSLE (`mipsel_24kc`, `+tailnet`) build, stripped with `-s -w`; gzip uses `-n -9`.'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
