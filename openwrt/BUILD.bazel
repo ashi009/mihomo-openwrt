@@ -3,14 +3,6 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//openwrt:apk.bzl", "apk_toolchain", "openwrt_apk")
 
-exports_files(
-    [
-        "mihomo-firewall",
-        "tailnet-firewall.uci",
-    ],
-    visibility = ["//tests/linux:__pkg__"],
-)
-
 toolchain_type(
     name = "apk_toolchain_type",
     visibility = ["//visibility:public"],

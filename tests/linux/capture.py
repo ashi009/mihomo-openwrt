@@ -194,9 +194,7 @@ config rule 'ndp'
 """)
 Path('/etc/config/network').write_text("config interface 'unrelated'\n option proto 'none'\n")
 network_before=Path('/etc/config/network').read_bytes()
-Path('/usr/share/mihomo').mkdir(exist_ok=True)
-Path('/usr/share/mihomo/tailnet-firewall.uci').write_text(Path('/package/tailnet-firewall.uci').read_text())
-helper=['sh','/package/mihomo-firewall']
+helper=['/usr/libexec/mihomo-firewall']
 run('fw4','start')
 run(*helper,'apply')
 state=run('uci','export','firewall')
@@ -323,7 +321,7 @@ def check_tailnet():
     print('PASS tailnet accesses router listeners without IPv6 DNS interception',flush=True)
 
 def start():
-    p=sp.Popen(['/test/mihomo','-service','-d',str(home),'-f',str(home/'config.json')],stdout=log,stderr=log)
+    p=sp.Popen(['/usr/bin/mihomo','-service','-d',str(home),'-f',str(home/'config.json')],stdout=log,stderr=log)
     for _ in range(100):
         time.sleep(.1)
         if p.poll() is not None:raise AssertionError('core exited')
@@ -334,7 +332,7 @@ try:
     assert config['tun']['device'] in ip('-br','link')
     assert not list(Path('/etc/nftables.d').glob('*auto-redirect*'))
     check_tailnet()
-    cleanup=['/test/mihomo','-cleanup','-d',str(home),'-f',str(home/'config.json')]
+    cleanup=['/usr/bin/mihomo','-cleanup','-d',str(home),'-f',str(home/'config.json')]
     assert sp.run(cleanup,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode!=0
     check_foreign_rules()
     check('empty provider does not bypass','198.51.100.3',80)
@@ -439,13 +437,13 @@ try:
     missing=json.loads(json.dumps(config))
     missing['tun']['capture-policy']['source-interfaces']=['missing-lan']
     (home/'missing.json').write_text(json.dumps(missing))
-    failed=sp.run(['/test/mihomo','-t','-d',str(home),'-f',str(home/'missing.json')],stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
+    failed=sp.run(['/usr/bin/mihomo','-t','-d',str(home),'-f',str(home/'missing.json')],stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
     assert failed.returncode!=0 and 'missing-lan' in failed.stdout,failed.stdout
     assert 'chain prerouting_udp_icmp' not in run('nft','list','table','inet','mihomo')
     print('PASS missing LAN fails validation without installing interception',flush=True)
     occupied=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
     occupied.bind(('0.0.0.0',1053));occupied.listen()
-    failed=sp.Popen(['/test/mihomo','-service','-d',str(home),'-f',str(home/'config.json')],stdout=log,stderr=log)
+    failed=sp.Popen(['/usr/bin/mihomo','-service','-d',str(home),'-f',str(home/'config.json')],stdout=log,stderr=log)
     assert failed.wait(timeout=10)!=0
     occupied.close()
     assert 'chain prerouting_udp_icmp' not in run('nft','list','table','inet','mihomo')
