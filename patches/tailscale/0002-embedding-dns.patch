@@ -1,6 +1,6 @@
-From 031303e7864a8038a0019ddea081d71d6f4d9a02 Mon Sep 17 00:00:00 2001
+From 2c505bae2fb93b2729e5d63d9420c1c5b3e07d8a Mon Sep 17 00:00:00 2001
 From: wwqgtxx <wwqgtxx@gmail.com>
-Date: Mon, 9 Nov 2026 06:39:37 +0800
+Date: Thu, 10 Dec 2026 17:29:22 +0800
 Subject: [PATCH] net: add an embedding DNS lookup hook
 
 Embedded Tailscale needs to resolve control and relay hosts through the
@@ -27,10 +27,10 @@ the hook's fallback semantics and tests.
  create mode 100644 net/dnscache/lookup_hook_test.go
 
 diff --git a/control/controlclient/direct.go b/control/controlclient/direct.go
-index 8ac6356..da4364f 100644
+index a6ef105..3978624 100644
 --- a/control/controlclient/direct.go
 +++ b/control/controlclient/direct.go
-@@ -155,6 +155,7 @@ type Options struct {
+@@ -156,6 +156,7 @@ type Options struct {
  	C2NHandler           http.Handler        // or nil
  	ControlKnobs         *controlknobs.Knobs // or nil to ignore
  	Bus                  *eventbus.Bus       // non-nil, for setting up publishers
@@ -38,7 +38,7 @@ index 8ac6356..da4364f 100644
  
  	SkipStartForTests bool // if true, don't call [Auto.Start] to avoid any background goroutines (for tests only)
  
-@@ -336,6 +337,7 @@ func NewDirect(opts Options) (*Direct, error) {
+@@ -328,6 +329,7 @@ func NewDirect(opts Options) (*Direct, error) {
  		UseLastGood:      true,
  		LookupIPFallback: dnsfallback.MakeLookupFunc(opts.Logf, netMon),
  		Logf:             opts.Logf,
@@ -47,10 +47,10 @@ index 8ac6356..da4364f 100644
  
  	httpc := opts.HTTPTestClient
 diff --git a/ipn/ipnlocal/local.go b/ipn/ipnlocal/local.go
-index d5d8d8f..8b9b806 100644
+index 014611a..2b1d656 100644
 --- a/ipn/ipnlocal/local.go
 +++ b/ipn/ipnlocal/local.go
-@@ -3226,6 +3226,7 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
+@@ -3473,6 +3473,7 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
  		Shutdown:             ccShutdown,
  		Bus:                  b.sys.Bus.Get(),
  		StartPaused:          b.shouldPauseControlClientLocked(prefs),
@@ -59,11 +59,11 @@ index d5d8d8f..8b9b806 100644
  	if err != nil {
  		return err
 diff --git a/net/dnscache/dnscache.go b/net/dnscache/dnscache.go
-index 6aac8e7..295a837 100644
+index 067c377..840e75a 100644
 --- a/net/dnscache/dnscache.go
 +++ b/net/dnscache/dnscache.go
-@@ -73,6 +73,9 @@ type Resolver struct {
- 	// to use if Forward returns an error or no results.
+@@ -138,6 +138,9 @@ type Resolver struct {
+ 	// returns the original error.
  	LookupIPFallback func(ctx context.Context, host string) ([]netip.Addr, error)
  
 +	// LookupHook, if non-nil, replaces Forward and LookupIPFallback.
@@ -72,27 +72,33 @@ index 6aac8e7..295a837 100644
  	// TTL is how long to keep entries cached
  	//
  	// If zero, a default (currently 10 minutes) is used.
-@@ -297,16 +300,18 @@ func (r *Resolver) lookupIP(ctx context.Context, host string) (ip, ip6 netip.Add
- 	var ips []netip.Addr
+@@ -375,6 +378,8 @@ func (r *Resolver) lookupIP(ctx context.Context, host string) (ip, ip6 netip.Add
+ 	src := srcForward
  	if r.LookupIPForTest != nil && testenv.InTest() {
  		ips, err = r.LookupIPForTest(ctx, host)
 +	} else if r.LookupHook != nil {
 +		ips, err = r.LookupHook(lookupCtx, host)
  	} else {
  		ips, err = r.fwd().LookupNetIP(lookupCtx, "ip", host)
+ 		if err != nil || len(ips) == 0 {
+@@ -385,7 +390,7 @@ func (r *Resolver) lookupIP(ctx context.Context, host string) (ip, ip6 netip.Add
+ 			}
+ 		}
  	}
--	if err != nil || len(ips) == 0 {
-+	if (err != nil || len(ips) == 0) && r.LookupHook == nil {
- 		if resolver, ok := r.cloudHostResolver(); ok {
- 			r.dlogf("resolving %q via cloud resolver", host)
- 			ips, err = resolver.LookupNetIP(lookupCtx, "ip", host)
+-	if buildfeatures.HasDNSResolveCache && (err != nil || len(ips) == 0) {
++	if buildfeatures.HasDNSResolveCache && (err != nil || len(ips) == 0) && r.LookupHook == nil {
+ 		if f, ok := HookLookupDiskCache.GetOk(); ok {
+ 			if cached, ok := f(host); ok {
+ 				r.dlogf("resolving %q from disk cache after error", host)
+@@ -396,7 +401,7 @@ func (r *Resolver) lookupIP(ctx context.Context, host string) (ip, ip6 netip.Add
+ 			}
  		}
  	}
 -	if (err != nil || len(ips) == 0) && r.LookupIPFallback != nil {
 +	if (err != nil || len(ips) == 0) && r.LookupIPFallback != nil && r.LookupHook == nil {
  		lookupCtx, lookupCancel := context.WithTimeout(ctx, 30*time.Second)
  		defer lookupCancel()
- 		if err != nil {
+ 		fbIPs, fbErr := r.LookupIPFallback(lookupCtx, host)
 diff --git a/net/dnscache/export.go b/net/dnscache/export.go
 new file mode 100644
 index 0000000..7a95a56
@@ -165,10 +171,10 @@ index 0000000..0e132dc
 +	}
 +}
 diff --git a/net/netcheck/netcheck.go b/net/netcheck/netcheck.go
-index a3f7fe3..15a1bde 100644
+index 44cc55d..eb0455d 100644
 --- a/net/netcheck/netcheck.go
 +++ b/net/netcheck/netcheck.go
-@@ -228,6 +228,9 @@ type Client struct {
+@@ -257,6 +257,9 @@ type Client struct {
  	// If false, the default net.Resolver will be used, with no caching.
  	UseDNSCache bool
  
@@ -177,8 +183,8 @@ index a3f7fe3..15a1bde 100644
 +
  	// if non-zero, force this DERP region to be preferred in all reports where
  	// the DERP is found to be reachable.
- 	ForcePreferredDERP int
-@@ -1665,31 +1668,20 @@ func (c *Client) nodeAddrPort(ctx context.Context, n *tailcfg.DERPNode, port int
+ 	ForcePreferredDERP tailcfg.DERPRegionID
+@@ -1715,31 +1718,20 @@ func (c *Client) nodeAddrPort(ctx context.Context, n *tailcfg.DERPNode, port int
  		return zero, false
  	}
  
@@ -216,10 +222,10 @@ index a3f7fe3..15a1bde 100644
  		}
  		resolver := c.resolver
 diff --git a/net/tsdial/tsdial.go b/net/tsdial/tsdial.go
-index ea2ddc6..c04b420 100644
+index 76a9fb2..ce8ddb5 100644
 --- a/net/tsdial/tsdial.go
 +++ b/net/tsdial/tsdial.go
-@@ -77,6 +77,9 @@ type Dialer struct {
+@@ -78,6 +78,9 @@ type Dialer struct {
  	// If nil, it's not used.
  	NetstackDialUDP func(context.Context, netip.AddrPort) (net.Conn, error)
  
@@ -229,49 +235,49 @@ index ea2ddc6..c04b420 100644
  	peerClientOnce sync.Once
  	peerClient     *http.Client
  
-@@ -424,8 +427,9 @@ func (d *Dialer) userDialResolveAll(ctx context.Context, network, addr string) (
- 		return nil, err
- 	}
+@@ -472,8 +475,9 @@ func (d *Dialer) userDialResolveAll(ctx context.Context, network, addr string) (
+ 	} else {
+ 		// TODO(bradfitz): wire up net/dnscache too.
  
--	var r net.Resolver
-+	var ips []netip.Addr
- 	if buildfeatures.HasUseExitNode && buildfeatures.HasPeerAPIClient && exitDNSDoH != "" {
-+		var r net.Resolver
- 		r.PreferGo = true
- 		r.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
- 			return &dohConn{
-@@ -435,19 +439,25 @@ func (d *Dialer) userDialResolveAll(ctx context.Context, network, addr string) (
- 				dnsCache: d.dnsCache,
- 			}, nil
+-		var r net.Resolver
++		var ips []netip.Addr
+ 		if buildfeatures.HasUseExitNode && buildfeatures.HasPeerAPIClient && exitDNSDoH != "" {
++			var r net.Resolver
+ 			r.PreferGo = true
+ 			r.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+ 				return &dohConn{
+@@ -483,19 +487,25 @@ func (d *Dialer) userDialResolveAll(ctx context.Context, network, addr string) (
+ 					dnsCache: d.dnsCache,
+ 				}, nil
+ 			}
++			ips, err = r.LookupNetIP(ctx, ipNetOfNetwork(network), host)
++		} else if d.LookupHook != nil {
++			ips, err = d.LookupHook(ctx, host)
++		} else {
++			ips, err = net.DefaultResolver.LookupNetIP(ctx, ipNetOfNetwork(network), host)
  		}
-+		ips, err = r.LookupNetIP(ctx, ipNetOfNetwork(network), host)
-+	} else if d.LookupHook != nil {
-+		ips, err = d.LookupHook(ctx, host)
-+	} else {
-+		ips, err = net.DefaultResolver.LookupNetIP(ctx, ipNetOfNetwork(network), host)
- 	}
 -
--	ips, err := r.LookupIP(ctx, ipNetOfNetwork(network), host)
- 	if err != nil {
- 		return nil, err
- 	}
- 	out := make([]netip.AddrPort, 0, len(ips))
--	for _, stdIP := range ips {
--		ip, ok := netip.AddrFromSlice(stdIP)
--		if !ok {
-+	for _, ip := range ips {
-+		ip = ip.Unmap()
-+		if strings.HasSuffix(network, "4") && !ip.Is4() {
-+			continue
-+		}
-+		if strings.HasSuffix(network, "6") && !ip.Is6() {
- 			continue
+-		ips, err := r.LookupIP(ctx, ipNetOfNetwork(network), host)
+ 		if err != nil {
+ 			return nil, err
  		}
--		out = append(out, netip.AddrPortFrom(ip.Unmap(), port))
-+		out = append(out, netip.AddrPortFrom(ip, port))
+ 		out = make([]netip.AddrPort, 0, len(ips))
+-		for _, stdIP := range ips {
+-			ip, ok := netip.AddrFromSlice(stdIP)
+-			if !ok {
++		for _, ip := range ips {
++			ip = ip.Unmap()
++			if strings.HasSuffix(network, "4") && !ip.Is4() {
++				continue
++			}
++			if strings.HasSuffix(network, "6") && !ip.Is6() {
+ 				continue
+ 			}
+-			out = append(out, netip.AddrPortFrom(ip.Unmap(), port))
++			out = append(out, netip.AddrPortFrom(ip, port))
+ 		}
  	}
  	if len(out) == 0 {
- 		return nil, fmt.Errorf("DNS lookup returned no results for %q", host)
 diff --git a/tsd/tsd.go b/tsd/tsd.go
 index 98b6a6b..e2db498 100644
 --- a/tsd/tsd.go
@@ -296,18 +302,18 @@ index 98b6a6b..e2db498 100644
  	// It is nil if the node is not in declarative mode.
  	// This value is never updated after startup.
 diff --git a/tsnet/tsnet.go b/tsnet/tsnet.go
-index 14a35cb..4ca3ec2 100644
+index f0ed92f..6e839d3 100644
 --- a/tsnet/tsnet.go
 +++ b/tsnet/tsnet.go
-@@ -180,6 +180,7 @@
+@@ -206,6 +206,7 @@
  	"tailscale.com/logpolicy"
  	"tailscale.com/logtail"
  	"tailscale.com/logtail/filch"
 +	"tailscale.com/net/dnscache"
  	"tailscale.com/net/memnet"
  	"tailscale.com/net/netmon"
- 	"tailscale.com/net/proxymux"
-@@ -297,6 +298,10 @@ type Server struct {
+ 	"tailscale.com/net/netx"
+@@ -346,6 +347,10 @@ type Server struct {
  	// field at zero unless you know what you are doing.
  	Port uint16
  
@@ -318,7 +324,7 @@ index 14a35cb..4ca3ec2 100644
  	// AdvertiseTags specifies tags that should be applied to this node, for
  	// purposes of ACL enforcement. These can be referenced from the ACL policy
  	// document. Note that advertising a tag on the client doesn't guarantee
-@@ -834,6 +839,7 @@ func (s *Server) start() (reterr error) {
+@@ -907,6 +912,7 @@ func (s *Server) start() (reterr error) {
  
  	sys := tsd.NewSystem()
  	s.sys = sys
@@ -326,15 +332,15 @@ index 14a35cb..4ca3ec2 100644
  	if err := s.startLogger(&closePool, sys.HealthTracker.Get(), tsLogf); err != nil {
  		return err
  	}
-@@ -845,6 +851,7 @@ func (s *Server) start() (reterr error) {
+@@ -918,6 +924,7 @@ func (s *Server) start() (reterr error) {
  	closePool.add(s.netMon)
  
  	s.dialer = &tsdial.Dialer{Logf: tsLogf} // mutated below (before used)
 +	s.dialer.LookupHook = s.LookupHook
  	s.dialer.SetBus(sys.Bus.Get())
- 	eng, err := wgengine.NewUserspaceEngine(tsLogf, wgengine.Config{
- 		Tun:           s.Tun,
-@@ -852,6 +859,7 @@ func (s *Server) start() (reterr error) {
+ 	s.dialer.SetSystemDialer(s.SystemDial)
+ 	// LookupIP handles names not resolved by the MagicDNS hook.
+@@ -930,6 +937,7 @@ func (s *Server) start() (reterr error) {
  		ListenPort:    s.Port,
  		NetMon:        s.netMon,
  		Dialer:        s.dialer,
@@ -343,10 +349,10 @@ index 14a35cb..4ca3ec2 100644
  		ControlKnobs:  sys.ControlKnobs(),
  		HealthTracker: sys.HealthTracker.Get(),
 diff --git a/wgengine/magicsock/magicsock.go b/wgengine/magicsock/magicsock.go
-index 16e988c..fe9d2ef 100644
+index edda0be..1712ea0 100644
 --- a/wgengine/magicsock/magicsock.go
 +++ b/wgengine/magicsock/magicsock.go
-@@ -38,6 +38,7 @@
+@@ -37,6 +37,7 @@
  	"tailscale.com/hostinfo"
  	"tailscale.com/ipn/ipnstate"
  	"tailscale.com/net/batching"
@@ -354,7 +360,7 @@ index 16e988c..fe9d2ef 100644
  	"tailscale.com/net/netcheck"
  	"tailscale.com/net/neterror"
  	"tailscale.com/net/netmon"
-@@ -490,6 +491,9 @@ type Options struct {
+@@ -505,6 +506,9 @@ type Options struct {
  	// for TLS connections to DERP servers.
  	ExtraRootCAs *x509.CertPool
  
@@ -364,7 +370,7 @@ index 16e988c..fe9d2ef 100644
  	// DERPAppName, if non-empty, is an opaque app name string to
  	// advertise to DERP servers for stats purposes.
  	DERPAppName string
-@@ -724,6 +728,7 @@ func NewConn(opts Options) (*Conn, error) {
+@@ -735,6 +739,7 @@ func NewConn(opts Options) (*Conn, error) {
  		SkipExternalNetwork: inTest(),
  		PortMapper:          c.portMapper,
  		UseDNSCache:         true,
@@ -373,7 +379,7 @@ index 16e988c..fe9d2ef 100644
  
  	c.metrics = registerMetrics(opts.Metrics)
 diff --git a/wgengine/userspace.go b/wgengine/userspace.go
-index c9bae72..94394f5 100644
+index 107f4c8..7ed6ac1 100644
 --- a/wgengine/userspace.go
 +++ b/wgengine/userspace.go
 @@ -31,6 +31,7 @@
@@ -384,7 +390,7 @@ index c9bae72..94394f5 100644
  	"tailscale.com/net/ipset"
  	"tailscale.com/net/netmon"
  	"tailscale.com/net/packet"
-@@ -206,6 +207,9 @@ type Config struct {
+@@ -213,6 +214,9 @@ type Config struct {
  	// If nil, a new Dialer is created.
  	Dialer *tsdial.Dialer
  
@@ -394,7 +400,7 @@ index c9bae72..94394f5 100644
  	// ExtraRootCAs, if non-nil, specifies additional trusted root CAs for TLS
  	// connections (e.g. DERP). Passed through to magicsock.
  	ExtraRootCAs *x509.CertPool
-@@ -331,6 +335,7 @@ func NewUserspaceEngine(logf logger.Logf, conf Config) (_ Engine, reterr error)
+@@ -338,6 +342,7 @@ func NewUserspaceEngine(logf logger.Logf, conf Config) (_ Engine, reterr error)
  	}
  	if conf.Dialer == nil {
  		conf.Dialer = &tsdial.Dialer{Logf: logf}
@@ -402,7 +408,7 @@ index c9bae72..94394f5 100644
  		if conf.EventBus != nil {
  			conf.Dialer.SetBus(conf.EventBus)
  		}
-@@ -430,6 +435,7 @@ func NewUserspaceEngine(logf logger.Logf, conf Config) (_ Engine, reterr error)
+@@ -438,6 +443,7 @@ func NewUserspaceEngine(logf logger.Logf, conf Config) (_ Engine, reterr error)
  		NetMon:         e.netMon,
  		HealthTracker:  e.health,
  		ExtraRootCAs:   conf.ExtraRootCAs,
@@ -410,3 +416,6 @@ index c9bae72..94394f5 100644
  		DERPAppName:    conf.DERPAppName,
  		Metrics:        conf.Metrics,
  		ControlKnobs:   conf.ControlKnobs,
+-- 
+2.51.0
+

@@ -14,6 +14,16 @@ exports_files([
 
 gazelle(name = "gazelle")
 
+MIHOMO_X_DEFS = {
+    "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",
+}
+
+TAILSCALE_X_DEFS = {
+    "tailscale.com/version.shortStamp": "{STABLE_TAILSCALE_SHORT}",
+    "tailscale.com/version.longStamp": "{STABLE_TAILSCALE_LONG}",
+    "tailscale.com/version.extraGitCommitStamp": "{STABLE_TAILSCALE_EXTRA_COMMIT}",
+}
+
 go_binary(
     name = "mihomo",
     embed = ["@com_github_metacubex_mihomo//:mihomo_lib"],
@@ -24,9 +34,7 @@ go_binary(
     gotags = NATIVE_TAGS,
     pure = "on",
     visibility = ["//visibility:public"],
-    x_defs = {
-        "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",
-    },
+    x_defs = MIHOMO_X_DEFS | TAILSCALE_X_DEFS,
 )
 
 go_binary(
@@ -41,9 +49,7 @@ go_binary(
     gotags = NATIVE_TAGS,
     pure = "on",
     visibility = ["//visibility:public"],
-    x_defs = {
-        "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",
-    },
+    x_defs = MIHOMO_X_DEFS | TAILSCALE_X_DEFS,
 )
 
 go_binary(
@@ -56,9 +62,7 @@ go_binary(
     gotags = NATIVE_TAGS + ["no_tailnet"],
     pure = "on",
     visibility = ["//visibility:public"],
-    x_defs = {
-        "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",
-    },
+    x_defs = MIHOMO_X_DEFS,
 )
 
 go_cross_binary(

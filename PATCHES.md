@@ -1,6 +1,6 @@
 # Native patch series
 
-The native build applies 19 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod)
+The native build applies 18 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod)
 
 ## Mihomo
 
@@ -23,16 +23,15 @@ The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://
 
 The build then copies the [native service and tailnet implementation](native/component/) into Mihomo.
 
-## Tailscale v1.102.3
+## Tailscale v1.106.4
 
 1. [0001 · Packet injection](patches/tailscale/0001-native-injected-packets.patch) allows tstun packet injection without netstack.
 2. [0002 · Embedded DNS](patches/tailscale/0002-embedding-dns.patch) lets the host provide a DNS lookup function.
-3. [0003 · PeerAPI shutdown](patches/tailscale/0003-peerapi-shutdown.patch) skips PeerAPI cleanup when the client is omitted.
-4. [0004 · Low-memory batch size](patches/tailscale/0004-lowmem-batch-size.patch) aligns `net/batching.IdealBatchSize` to `64` with WireGuard-Go for low-memory routers.
+3. [0003 · Low-memory batch size](patches/tailscale/0003-lowmem-batch-size.patch) lowers `net/batching.MaximumWriteBatchSize` to `64` to match WireGuard-Go for low-memory routers.
 
-## WireGuard-Go v0.0.0-20260715223240-2e01ba5b00f0
+## WireGuard-Go v0.0.0-20261204003109-5d2f71d36889
 
-1. [0001 · Low-memory batch size](patches/wireguard/0001-lowmem-batch-size.patch) lowers `conn.IdealBatchSize` from `128` to `64` (preserving 64 KiB GSO/GRO splits at Tailscale's 1280 MTU) and lowers `QueueOutboundSize` / `QueueInboundSize` / `QueueHandshakeSize` from `1024` to `128`.
+1. [0001 · Low-memory batch size](patches/wireguard/0001-lowmem-batch-size.patch) lowers `conn.IdealBatchSize` from `128` to `64` (preserving 64 KiB GSO/GRO splits at Tailscale's 1280 MTU) and lowers `DefaultQueueOutboundSize` / `DefaultQueueInboundSize` / `DefaultQueueHandshakeSize` from `1024` to `128`.
 
 ## sing-tun v0.4.29
 
