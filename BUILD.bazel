@@ -66,6 +66,13 @@ go_binary(
 )
 
 go_cross_binary(
+    name = "mihomo_linux_mipsle",
+    platform = "//platforms:linux_mipsle_softfloat",
+    target = ":mihomo",
+    visibility = ["//visibility:public"],
+)
+
+go_cross_binary(
     name = "mihomo_linux_mipsle_notailnet",
     platform = "//platforms:linux_mipsle_softfloat",
     target = ":mihomo_notailnet",
