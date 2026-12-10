@@ -1,0 +1,22 @@
+local mihomo = import 'lib/mihomo.libsonnet';
+
+local fallback = mihomo.Fallback { name: 'Fetch', proxies: ['DIRECT'] };
+
+mihomo.finalize({
+  proxies: {
+    sub: mihomo.Subscription { name: 'sub', url: 'https://example.com/sub', proxy: fallback },
+    inline: mihomo.InlineProvider {
+      name: 'inline',
+      prefix: '🆘 ',
+      nodes: [
+        mihomo.Hysteria2Proxy { name: 'hy1', server: '1.2.3.4', port: 443, password: 'pw' },
+      ],
+    },
+  },
+  rules: {
+    classical: mihomo.RuleSet { url: 'https://example.com/rules.list' },
+    domain: mihomo.DomainSet { url: 'https://example.com/cn.mrs' },
+    ip: mihomo.IpSet { url: 'https://example.com/cn-ip.mrs' },
+    inline: mihomo.InlineRuleSet { payload: ['DOMAIN-SUFFIX,ts.net'] },
+  },
+})

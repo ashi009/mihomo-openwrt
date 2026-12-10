@@ -1,0 +1,44 @@
+[
+   {
+      "name": "Select",
+      "proxies": [
+         "DIRECT"
+      ],
+      "type": "select"
+   },
+   {
+      "interval": 300,
+      "lazy": false,
+      "name": "Fetch",
+      "proxies": [
+         "Select",
+         "DIRECT"
+      ],
+      "type": "fallback",
+      "url": "https://example.com/"
+   },
+   {
+      "exclude-type": "direct",
+      "interval": 300,
+      "name": "Auto",
+      "tolerance": 100,
+      "type": "url-test",
+      "url": "https://www.gstatic.com/generate_204",
+      "use": [
+         "sub"
+      ]
+   },
+   {
+      "exclude-type": "direct",
+      "filter": "v1",
+      "interval": 300,
+      "name": "AI",
+      "policy-priority": "^🆘 :0.001",
+      "type": "smart",
+      "url": "https://www.gstatic.com/generate_204",
+      "use": [
+         "sub",
+         "extra"
+      ]
+   }
+]

@@ -1,2 +1,8 @@
-local tailnet = import 'tailnet.libsonnet';
-tailnet('probe-gateway', ['192.0.2.0/24'], 'tailnet', 'tailtest0')
+local mihomo = import 'lib/mihomo.libsonnet';
+
+mihomo.finalize(mihomo.Tailnet {
+  hostname: 'probe-gateway',
+  advertiseRoutes: ['192.0.2.0/24'],
+  stateDir: 'tailnet',
+  interface: 'tailtest0',
+})

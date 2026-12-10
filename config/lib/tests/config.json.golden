@@ -1,0 +1,186 @@
+{
+   "dns": {
+      "direct-nameserver": [
+         "127.0.0.1:53"
+      ],
+      "enable": true,
+      "enhanced-mode": "redir-host",
+      "fake-ip-filter": [
+         "*",
+         "+.lan",
+         "+.ts.net"
+      ],
+      "ipv6": false,
+      "listen": "0.0.0.0:1053",
+      "nameserver": [
+         "https://1.1.1.1/dns-query"
+      ],
+      "nameserver-policy": {
+         "+.ts.net": [
+            "tailscale://tailnet"
+         ],
+         "rule-set:cn-domain": [
+            "223.5.5.5"
+         ]
+      }
+   },
+   "external-controller": ":9090",
+   "log-level": "warning",
+   "mode": "rule",
+   "proxy-groups": [
+      {
+         "exclude-type": "direct",
+         "interval": 300,
+         "name": "Auto",
+         "policy-priority": "^🆘 :0.001",
+         "type": "smart",
+         "url": "https://www.gstatic.com/generate_204",
+         "use": [
+            "sub"
+         ]
+      },
+      {
+         "name": "Direct",
+         "proxies": [
+            "DIRECT",
+            "Auto"
+         ],
+         "type": "select"
+      }
+   ],
+   "proxy-providers": {
+      "sub": {
+         "exclude-filter": "剩余|到期|套餐|流量|时间|官网|产品|充值",
+         "health-check": {
+            "enable": true,
+            "interval": 300,
+            "url": "https://www.gstatic.com/generate_204"
+         },
+         "interval": 86400,
+         "override": {
+            "proxy-name": [
+               {
+                  "pattern": "(\\d+(?:\\.\\d+)?)(X|倍率)",
+                  "target": "$1x"
+               }
+            ]
+         },
+         "type": "http",
+         "url": "https://example.com/sub"
+      }
+   },
+   "rule-providers": {
+      "cn-domain": {
+         "behavior": "domain",
+         "format": "mrs",
+         "interval": 86400,
+         "type": "http",
+         "url": "https://example.com/cn.mrs"
+      },
+      "cn-ip": {
+         "behavior": "ipcidr",
+         "format": "mrs",
+         "interval": 86400,
+         "type": "http",
+         "url": "https://example.com/cn-ip.mrs"
+      }
+   },
+   "rules": [
+      "RULE-SET,cn-domain,Direct",
+      "RULE-SET,cn-ip,Direct",
+      "MATCH,Auto"
+   ],
+   "sniffer": {
+      "enable": true,
+      "force-dns-mapping": false,
+      "parse-pure-ip": false,
+      "skip-domain": [
+         "Mijia Cloud"
+      ],
+      "sniff": {
+         "TLS": {
+            "override-destination": true,
+            "ports": [
+               443
+            ]
+         }
+      },
+      "sniff-dns-collision": true
+   },
+   "tailnet": {
+      "accept-routes": true,
+      "advertise-interfaces": [
+         "br-lan"
+      ],
+      "auth-key-file": "",
+      "control-url": "https://controlplane.tailscale.com",
+      "enable": true,
+      "firewall-mode": "nftables",
+      "hostname": "",
+      "interface": "tailscale0",
+      "name": "tailnet",
+      "port": 41641,
+      "state-dir": "tailnet"
+   },
+   "tun": {
+      "auto-detect-interface": false,
+      "auto-redirect": true,
+      "auto-redirect-input-mark": 7892,
+      "auto-redirect-output-mark": 7894,
+      "auto-route": true,
+      "capture-policy": {
+         "bypass-gids": [
+            7890
+         ],
+         "bypass-mark": 7894,
+         "dns-bypass-domain-set": "cn-domain",
+         "dns-bypass-gids": [
+            453,
+            7890
+         ],
+         "dns-port": 1053,
+         "dns6-sources": [
+            "fd00::/8",
+            "fe80::/10"
+         ],
+         "firewall4-managed": true,
+         "ports": [
+            22,
+            80,
+            443,
+            8080,
+            8443
+         ],
+         "source-interfaces": [
+            "br-lan"
+         ],
+         "sources": [ ],
+         "udp-bypass": [ ]
+      },
+      "device": "mihomo0",
+      "dns-hijack": [ ],
+      "enable": true,
+      "include-interface": [
+         "br-lan"
+      ],
+      "inet6-address": [ ],
+      "iproute2-rule-index": 5206,
+      "iproute2-table-index": 100,
+      "mtu": 1420,
+      "route-exclude-address": [
+         "0.0.0.0/8",
+         "10.0.0.0/8",
+         "100.64.0.0/10",
+         "127.0.0.0/8",
+         "169.254.0.0/16",
+         "172.16.0.0/12",
+         "192.168.0.0/16",
+         "224.0.0.0/3"
+      ],
+      "route-exclude-address-set": [
+         "cn-ip"
+      ],
+      "stack": "system"
+   },
+   "unified-delay": true
+}

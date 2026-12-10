@@ -1,0 +1,16 @@
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
+
+jsonnet_library(
+    name = "mihomo",
+    srcs = ["mihomo.libsonnet"],
+    imports = [
+        ".",
+        "..",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//config/lib/api:config",
+        "//config/lib/api:proxy",
+        "//config/lib/api:rule",
+    ],
+)
