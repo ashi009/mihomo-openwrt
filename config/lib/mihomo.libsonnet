@@ -103,17 +103,17 @@ local SmartGroup = Group {
   local vars = self,
 
   excludeType: 'direct',
-  lowPriorityProviders: [],
-  policyPriority: error "'policyPriority' is required",
+  tolerance: null,
+  costRegex: null,
+  costPower: null,
   testUrl: defaultHealthCheckUrl,
   interval: defaultCheckInterval,
 
-  assert std.all([isNamedRef(p) for p in vars.lowPriorityProviders]) : 'SmartGroup.lowPriorityProviders entries must be provider objects',
-  local allProviders = vars.providers + vars.lowPriorityProviders,
   mihomo_:: super.mihomo_ {
     type: 'smart',
-    use: if std.length(allProviders) > 0 then [p.name for p in allProviders] else null,
-    'policy-priority': vars.policyPriority,
+    tolerance: vars.tolerance,
+    'cost-regex': vars.costRegex,
+    'cost-power': vars.costPower,
     url: vars.testUrl,
     interval: vars.interval,
   },

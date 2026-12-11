@@ -1,10 +1,10 @@
 # Native patch series
 
-The native build applies 18 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod)
+The native build applies source patches across four upstream trees (plus build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod)
 
 ## Mihomo
 
-The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://github.com/MetaCubeX/mihomo/commit/5807ee08fd27a35b73eb38957953fd83ed75abcd) with `git am` in the order shown. The native build applies both to [vernesong/mihomo at 96feb2a1](https://github.com/vernesong/mihomo/commit/96feb2a175eb65b05ae2a60d222a279f90990695), followed by the seven router patches.
+The native build applies the portable and router patches directly to MetaCubeX/mihomo ([pinned revision](MODULE.bazel)).
 
 | Portable patch | Change |
 | --- | --- |
@@ -20,20 +20,21 @@ The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://
 | [0005 · DNS capture decisions](patches/mihomo/0005-dns-publish-real-ip-capture-decisions.patch) | Publish real IPv4 decisions to timed nftables sets before replying to LAN clients. Depends on portable 0001 and the native sing-tun code. Portable 0002 is optional. |
 | [0006 · Rule-driven DNS bypass](patches/mihomo/0006-rule-driven-dns-bypass.patch) | Evaluate `tunnel.MatchDomainDirect` for `dns-bypass-rules`, enforce Capture-Wins DNS publication, and flush resolver/`@dns4_direct` (`FlushCaptureDNSDirect`) on dynamic `Selector` switches. |
 | [0007 · Slim profile](patches/mihomo/0007-slim.patch) | Add `slim_*.go` replacements and `# gazelle:exclude` directives for `adapter`, `adapter/outbound`, `listener`, `listener/tproxy`, `rules/bundle`, `transport/jls`, and `transport/restls` so Gazelle auto-generates minimal `deps` without editing upstream `.go` files. |
+| [0008 · Native Smart group](patches/mihomo/0008-smart-group.patch) | Wire `type: smart` to [native/component/smart](native/component/smart/) and expose `/group/weights` and `/cache/smart/flush`. |
 
-The build then copies the [native service and tailnet implementation](native/component/) into Mihomo.
+The build then resolves the [native service, smart group, and tailnet implementation](native/component/) into Mihomo.
 
-## Tailscale v1.106.4
+## Tailscale
 
 1. [0001 · Packet injection](patches/tailscale/0001-native-injected-packets.patch) allows tstun packet injection without netstack.
 2. [0002 · Embedded DNS](patches/tailscale/0002-embedding-dns.patch) lets the host provide a DNS lookup function.
 3. [0003 · Low-memory batch size](patches/tailscale/0003-lowmem-batch-size.patch) lowers `net/batching.MaximumWriteBatchSize` to `64` to match WireGuard-Go for low-memory routers.
 
-## WireGuard-Go v0.0.0-20261204003109-5d2f71d36889
+## WireGuard-Go
 
 1. [0001 · Low-memory batch size](patches/wireguard/0001-lowmem-batch-size.patch) lowers `conn.IdealBatchSize` from `128` to `64` (preserving 64 KiB GSO/GRO splits at Tailscale's 1280 MTU) and lowers `DefaultQueueOutboundSize` / `DefaultQueueInboundSize` / `DefaultQueueHandshakeSize` from `1024` to `128`.
 
-## sing-tun v0.4.29
+## sing-tun
 
 1. [0001 · Scoped capture](patches/sing-tun/0001-capture-policy.patch) applies the capture policy to automatic routing.
 2. [0002 · Provider exclusions](patches/sing-tun/0002-capture-provider-exclusions.patch) checks provider-backed destination exclusions before restoring capture marks.
@@ -53,4 +54,4 @@ The build then copies the [native service and tailnet implementation](native/com
 1. [0001 · Apply patches before Gazelle](patches/gazelle/0001-apply-patches-before-gazelle.patch) updates `gazelle` `go_repository` so `patches` run before Gazelle generates `BUILD.bazel` files (while `patch_cmds` still run after).
 2. [0001 · GOMIPS/GOMIPS64 constraints](patches/rules_go/0001-gomips-constraints.patch) adds `//go/constraints/mips` and `//go/constraints/mips64` (`hardfloat` / `softfloat`) to `rules_go` and forwards `GOMIPS` / `GOMIPS64` in `go_context` (submitted upstream as [bazel-contrib/rules_go#4837](https://github.com/bazel-contrib/rules_go/pull/4837)).
 
-[Jsonnet configuration](config/) · [Build targets](BUILD.bazel) · [APK packaging](openwrt/apk.bzl) · [Bzlmod patch manifest](MODULE.bazel) · [Linux integration test](tests/linux/BUILD.bazel) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)
+[Jsonnet configuration](config/lib/mihomo.libsonnet) · [Build targets](BUILD.bazel) · [APK packaging](openwrt/apk.bzl) · [Bzlmod patch manifest](MODULE.bazel) · [Linux integration test](tests/linux/BUILD.bazel) · [Upstream update workflow](.github/workflows/upstream.yml) · [CI and binary size reports](.github/workflows/native.yml)

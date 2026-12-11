@@ -163,14 +163,17 @@ diff --git a/constant/metadata.go b/constant/metadata.go
 index 7c9751b..eeea762 100644
 --- a/constant/metadata.go
 +++ b/constant/metadata.go
-@@ -204,6 +204,7 @@ type Metadata struct {
- 	InUser         string     `json:"inboundUser"`
- 	RematchName    string     `json:"rematchName"`
- 	Host           string     `json:"host"`
+@@ -201,9 +201,10 @@ type Metadata struct {
+ 	InIP         netip.Addr `json:"inboundIP"`
+ 	InPort       uint16     `json:"inboundPort,string"` // `,string` is used to compatible with old version json output
+ 	InName       string     `json:"inboundName"`
+ 	InUser       string     `json:"inboundUser"`
+ 	RematchName  string     `json:"rematchName"`
+ 	Host         string     `json:"host"`
 +	DNSCollision bool       `json:"-"`
- 	DNSMode        DNSMode    `json:"dnsMode"`
- 	Uid            uint32     `json:"uid"`
- 	Process        string     `json:"process"`
+ 	DNSMode      DNSMode    `json:"dnsMode"`
+ 	Uid          uint32     `json:"uid"`
+ 	Process      string     `json:"process"`
 diff --git a/dns/collision.go b/dns/collision.go
 new file mode 100644
 index 0000000..95e0f6b

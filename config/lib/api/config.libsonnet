@@ -75,12 +75,6 @@ local Config = {
   'lan-allowed-ips': null,
   // []netip.Prefix
   'lan-disallowed-ips': null,
-  // bool
-  'lgbm-auto-update': null,
-  // int
-  'lgbm-update-interval': null,
-  // string
-  'lgbm-url': null,
   // []map[string]any
   listeners: null,
   // log.LogLevel

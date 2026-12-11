@@ -35,7 +35,7 @@ class UpstreamTests(unittest.TestCase):
 
     def test_dependency_and_patch_impact_with_linked_highlights(self):
         old, new = 'a'*40, 'b'*40
-        pin = {'repository': 'vernesong/mihomo', 'branch': 'Alpha', 'revision': old,
+        pin = {'repository': 'MetaCubeX/mihomo', 'branch': 'Alpha', 'revision': old,
                'dependencies': {'github.com/metacubex/sing-tun': 'v0.4.21'},
                'native_dependencies': {'tailscale.com': 'v1.102.3'}}
         commits = [commit(1, 'fix: Smart deadlock'), commit(2, 'fix: DNS routing'), commit(3, 'Merge upstream')]
@@ -78,7 +78,7 @@ class UpstreamTests(unittest.TestCase):
             '    path = "github.com/metacubex/mihomo",\n'
             f'    sha256 = "{"0" * 64}",\n'
             f'    strip_prefix = "mihomo-{old}",\n'
-            f'    urls = ["https://github.com/vernesong/mihomo/archive/{old}.tar.gz"],\n'
+            f'    urls = ["https://github.com/MetaCubeX/mihomo/archive/{old}.tar.gz"],\n'
             ')\n'
         )
         sample_gomod = (
