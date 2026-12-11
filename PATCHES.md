@@ -17,10 +17,9 @@ The native build applies the portable and router patches directly to MetaCubeX/m
 | [0002 · Tailnet lifecycle](patches/mihomo/0002-lifecycle.patch) | Apply and stop the embedded tailnet backend. |
 | [0003 · Capture policy](patches/mihomo/0003-capture-policy.patch) | Validate `tun.capture-policy` and pass it to sing-tun. |
 | [0004 · Service lifecycle](patches/mihomo/0004-service-lifecycle.patch) | Supervise native startup and service ownership. |
-| [0005 · DNS capture decisions](patches/mihomo/0005-dns-publish-real-ip-capture-decisions.patch) | Publish real IPv4 decisions to timed nftables sets before replying to LAN clients. Depends on portable 0001 and the native sing-tun code. Portable 0002 is optional. |
-| [0006 · Rule-driven DNS bypass](patches/mihomo/0006-rule-driven-dns-bypass.patch) | Evaluate `tunnel.MatchDomainDirect` for `dns-bypass-rules`, enforce Capture-Wins DNS publication, and flush resolver/`@dns4_direct` (`FlushCaptureDNSDirect`) on dynamic `Selector` switches. |
-| [0007 · Slim profile](patches/mihomo/0007-slim.patch) | Add `slim_*.go` replacements and `# gazelle:exclude` directives for `adapter`, `adapter/outbound`, `listener`, `listener/tproxy`, `rules/bundle`, `transport/jls`, and `transport/restls` so Gazelle auto-generates minimal `deps` without editing upstream `.go` files. |
-| [0008 · Native Smart group](patches/mihomo/0008-smart-group.patch) | Wire `type: smart` to [native/component/smart](native/component/smart/) and expose `/group/weights` and `/cache/smart/flush`. |
+| [0005 · DNS capture decisions](patches/mihomo/0005-dns-capture-decisions.patch) | Publish real IPv4 decisions to timed nftables sets before replying to LAN clients, evaluate rule-driven bypass via `tunnel.MatchDomainDirect`, enforce Capture-Wins, and flush resolver/`@dns4_direct` (`FlushCaptureDNSDirect`) on dynamic `Selector` switches. |
+| [0006 · Slim profile](patches/mihomo/0006-slim.patch) | Add `slim_*.go` replacements and `# gazelle:exclude` directives for `adapter`, `adapter/outbound`, `listener`, `listener/tproxy`, `rules/bundle`, `transport/jls`, and `transport/restls` so Gazelle auto-generates minimal `deps` without editing upstream `.go` files. |
+| [0007 · Native Smart group](patches/mihomo/0007-smart-group.patch) | Wire `type: smart` to [native/component/smart](native/component/smart/) and expose `/group/weights` and `/cache/smart/flush`. |
 
 The build then resolves the [native service, smart group, and tailnet implementation](native/component/) into Mihomo.
 
@@ -36,15 +35,14 @@ The build then resolves the [native service, smart group, and tailnet implementa
 
 ## sing-tun
 
-1. [0001 · Scoped capture](patches/sing-tun/0001-capture-policy.patch) applies the capture policy to automatic routing.
-2. [0002 · Provider exclusions](patches/sing-tun/0002-capture-provider-exclusions.patch) checks provider-backed destination exclusions before restoring capture marks.
-3. [0003 · OpenWrt firewall ownership](patches/sing-tun/0003-package-firewall.patch) delegates fw4 zone permissions to the APK.
-4. [0004 · Persistent capture](patches/sing-tun/0004-persistent-capture.patch) retains the package-owned TUN and forward guard across service restarts. Chain replacement preserves DNS elements and their kernel expiry times. Uninstall removes the guard and TUN. A reboot clears the in-memory DNS state.
-5. [0005 · Native capture and slim MIPStack](patches/sing-tun/0005-native-capture.patch) adds `capture-policy` validation/nftables rules, `dns4_direct`/`dns4_capture` updates, `interface_prefixes.go`, and the `slim_mipstack_stub.go` replacement (with `stack_mipstack*.go` excluded via `gazelle_override`).
+1. [0001 · Scoped capture](patches/sing-tun/0001-capture-policy.patch) applies the capture policy and provider exclusions to automatic routing.
+2. [0002 · OpenWrt firewall ownership](patches/sing-tun/0002-package-firewall.patch) delegates fw4 zone permissions to the APK.
+3. [0003 · Persistent capture](patches/sing-tun/0003-persistent-capture.patch) retains the package-owned TUN and forward guard across service restarts. Chain replacement preserves DNS elements and their kernel expiry times. Uninstall removes the guard and TUN. A reboot clears the in-memory DNS state.
+4. [0004 · Native capture and slim MIPStack](patches/sing-tun/0004-native-capture.patch) adds `capture-policy` validation/nftables rules, `dns4_direct`/`dns4_capture` updates, `interface_prefixes.go`, and the `slim_mipstack_stub.go` replacement (with `stack_mipstack*.go` excluded via `gazelle_override`).
 
 ## Slim profile scope
 
-`0007-slim.patch` and `0005-native-capture.patch` prune unused features directly inside the patched upstream trees via `# gazelle:exclude` + `slim_*.go` so Gazelle maintains all `deps` automatically:
+`0006-slim.patch` and `0004-native-capture.patch` prune unused features directly inside the patched upstream trees via `# gazelle:exclude` + `slim_*.go` so Gazelle maintains all `deps` automatically:
 - `adapter` & `adapter/outbound`: retain `ss`, `ssr`, `vless`, `trojan`, `hysteria2`, `socks5`, `http`, `direct`, `dns`, `reject`, and `rematch` (with `smux`), omitting unused outbounds (`wireguard`, `amneziawg`, `mieru`, `openvpn`, `ssh`, `tuic`, `vmess`, `anytls`, `shadowquic`, `masque`, `sudoku`, `snell`, `hysteria`, `gost-relay`, `trusttunnel`, `tailscale`, `zerotier`, `easytier`).
 - `listener` & `listener/tproxy`: keep only the `tun` adapter (`sing_tun`) and `PatchInboundListeners`, omitting standalone proxy/TProxy/Redir/Mixed/Tunnel/Server inbound listeners and `go-iptables`.
 - `rules/bundle`, `transport/jls`, `transport/restls`, `sing-tun`: stub out `sevenzip` bundles, JLS, Restls, and `MIPStack` (system TUN only).

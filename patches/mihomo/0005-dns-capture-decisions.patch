@@ -1,43 +1,42 @@
-From 04fae14bd0d5d258f5296c3e7cfee5f9209ab653 Mon Sep 17 00:00:00 2001
-From: Xiaoyi Shi <xiaoyi.shi@wondersco.com>
+From a0ba68671fad4ee17637cbf76107204ad5e1ec21 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 15:54:08 +0800
 Subject: [PATCH] capture: rule-driven DNS bypass, Capture-Wins, and selector
  invalidation
 
+Publish real IPv4 answers to timed nftables sets before serving LAN DNS
+replies, enforce Capture-Wins on shared CDN IPs, evaluate rule-driven
+DNS bypass via tunnel.MatchDomainDirect, and flush resolver/@dns4_direct
+on dynamic Selector switches.
 ---
- config/config.go          |  23 +++++---
- dns/capture.go            |  71 ++++++++++++++++++++++
- dns/capture_test.go       |  87 +++++++++++++++++++++++++++
- dns/resolver.go           |  21 +++++--
- hub/executor/executor.go  |  45 +++++++++++++-
+ config/config.go          |  20 +++++++
+ dns/capture.go            | 107 ++++++++++++++++++++++++++++++++++++++
+ dns/capture_test.go       | 114 ++++++++++++++++++++++++++++++++++++++++
+ dns/resolver.go           |  21 ++++++--
+ hub/executor/executor.go  |  46 ++++++++++++++++-
  hub/route/proxies.go      |   2 +
  tunnel/dns_bypass.go      | 121 ++++++++++++++++++++++++++++++++++++++
- tunnel/dns_bypass_test.go | 120 +++++++++++++++++++++++++++++++++++++
- 8 files changed, 474 insertions(+), 16 deletions(-)
+ tunnel/dns_bypass_test.go | 126 ++++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 551 insertions(+), 6 deletions(-)
+ create mode 100644 dns/capture.go
  create mode 100644 dns/capture_test.go
  create mode 100644 tunnel/dns_bypass.go
  create mode 100644 tunnel/dns_bypass_test.go
 
 diff --git a/config/config.go b/config/config.go
-index aa10056..59ea779 100644
+index 6ef0920..59ea779 100644
 --- a/config/config.go
 +++ b/config/config.go
-@@ -153,6 +153,7 @@ type NTP struct {
+@@ -153,4 +153,6 @@ type NTP struct {
  // DNS config
  type DNS struct {
- 	CaptureBypass         P.RuleProvider
++	CaptureBypass         P.RuleProvider
 +	CaptureBypassRules    bool
  	Enable                bool
  	PreferH3              bool
- 	IPv6                  bool
-@@ -747,15 +748,23 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
- 	if err != nil {
+@@ -747,4 +749,22 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  		return nil, err
  	}
--	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil && policy.DNSBypassDomainSet != "" {
--		provider := ruleProviders[policy.DNSBypassDomainSet]
--		if provider == nil || provider.Behavior() != P.Domain {
--			return nil, fmt.Errorf("dns-bypass-domain-set requires a domain rule provider: %s", policy.DNSBypassDomainSet)
 +	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil {
 +		if policy.DNSBypassDomainSet != "" {
 +			provider := ruleProviders[policy.DNSBypassDomainSet]
@@ -48,38 +47,56 @@ index aa10056..59ea779 100644
 +				return nil, fmt.Errorf("dns-bypass-domain-set requires redir-host DNS")
 +			}
 +			dnsCfg.CaptureBypass = provider
- 		}
--		if dnsCfg.EnhancedMode != C.DNSMapping {
--			return nil, fmt.Errorf("dns-bypass-domain-set requires redir-host DNS")
++		}
 +		if policy.DNSBypassRules {
 +			if dnsCfg.EnhancedMode != C.DNSMapping {
 +				return nil, fmt.Errorf("dns-bypass-rules requires redir-host DNS")
 +			}
 +			dnsCfg.CaptureBypassRules = true
- 		}
--		dnsCfg.CaptureBypass = provider
- 	}
++		}
++	}
  	config.DNS = dnsCfg
  
 diff --git a/dns/capture.go b/dns/capture.go
-index 05df8a5..f37b9a6 100644
---- a/dns/capture.go
+new file mode 100644
+index 0000000..f37b9a6
+--- /dev/null
 +++ b/dns/capture.go
-@@ -3,6 +3,10 @@ package dns
- import (
- 	"maps"
- 	"net/netip"
+@@ -0,0 +1,107 @@
++package dns
++
++import (
++	"maps"
++	"net/netip"
 +	"sync"
 +	"time"
 +
 +	"github.com/metacubex/mihomo/common/lru"
- )
- 
- // SetCaptureIPv4 publishes routable answers before recording or serving them.
-@@ -28,3 +32,76 @@ func (s *Service) SetCaptureIPv4(publish func(string, map[netip.Addr]uint32) err
- 		return nil
- 	}
- }
++)
++
++// SetCaptureIPv4 publishes routable answers before recording or serving them.
++func (s *Service) SetCaptureIPv4(publish func(string, map[netip.Addr]uint32) error) {
++	next := s.onIPv4
++	s.onIPv4 = func(host string, ttls map[netip.Addr]uint32) error {
++		routable := ttls
++		for ip := range ttls {
++			if !ip.IsGlobalUnicast() {
++				routable = maps.Clone(ttls)
++				maps.DeleteFunc(routable, func(ip netip.Addr, _ uint32) bool { return !ip.IsGlobalUnicast() })
++				break
++			}
++		}
++		if len(routable) != 0 {
++			if err := publish(host, routable); err != nil {
++				return err
++			}
++		}
++		if next != nil {
++			return next(host, ttls)
++		}
++		return nil
++	}
++}
 +
 +// CapturePublisher enforces Capture-Wins when publishing DNS decisions:
 +// if an IP was recently claimed by a captured/proxied query, subsequent
@@ -334,10 +351,16 @@ index b8742f2..b852176 100644
  	r.defaultResolver = defaultResolver
  	rs.Resolver = r
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 14d378a..519ac9e 100644
+index 0970ef4..519ac9e 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -266,6 +266,19 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+@@ -43,4 +43,5 @@ import (
+ 	"github.com/metacubex/mihomo/ntp/ntp"
+ 	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/sing-tun"
+ )
+ 
+@@ -262,6 +263,19 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  		return dns.ReCreateServer("", nil, nil)
  	}
  
@@ -357,7 +380,7 @@ index 14d378a..519ac9e 100644
  	ipv6 := c.IPv6 && generalIPv6
  	r := dns.NewResolver(dns.Config{
  		Main:                 c.NameServer,
-@@ -277,6 +290,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+@@ -273,6 +287,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  		FallbackLazyQuery:    c.FallbackLazyQuery,
  		Default:              c.DefaultNameserver,
  		Policy:               c.NameServerPolicy,
@@ -366,13 +389,10 @@ index 14d378a..519ac9e 100644
  		ProxyServer:          c.ProxyServerNameserver,
  		ProxyServerPolicy:    c.ProxyServerPolicy,
  		DirectServer:         c.DirectNameServer,
-@@ -302,11 +317,35 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+@@ -298,4 +314,34 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  	}
  
  	s := dns.NewService(r, m)
--	if provider := c.CaptureBypass; provider != nil {
--		s.SetCaptureIPv4(func(host string, ttls map[netip.Addr]uint32) error {
--			direct := provider.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
 +	if c.CaptureBypassRules {
 +		classify := func(host string) bool {
 +			if direct, decided := tunnel.MatchDomainDirect(host); decided {
@@ -384,13 +404,13 @@ index 14d378a..519ac9e 100644
 +			return false
 +		}
 +		publisher := dns.NewCapturePublisher(classify, func(ttls map[netip.Addr]uint32, direct bool) error {
- 			return tun.UpdateCaptureDNS("mihomo", ttls, direct)
- 		})
++			return tun.UpdateCaptureDNS(tun.CaptureTableName, ttls, direct)
++		})
 +		s.SetCaptureIPv4(publisher.Publish)
 +		tunnel.SetSelectorSwitchHook(func(group, selected string) {
 +			r.ClearCache()
 +			publisher.Reset()
-+			if err := tun.FlushCaptureDNSDirect("mihomo"); err != nil {
++			if err := tun.FlushCaptureDNSDirect(tun.CaptureTableName); err != nil {
 +				log.Warnln("[Capture] flush dns4_direct on %s->%s: %v", group, selected, err)
 +			}
 +		})
@@ -399,10 +419,10 @@ index 14d378a..519ac9e 100644
 +		if provider := c.CaptureBypass; provider != nil {
 +			s.SetCaptureIPv4(func(host string, ttls map[netip.Addr]uint32) error {
 +				direct := provider.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{})
-+				return tun.UpdateCaptureDNS("mihomo", ttls, direct)
++				return tun.UpdateCaptureDNS(tun.CaptureTableName, ttls, direct)
 +			})
 +		}
- 	}
++	}
  
  	resolver.DefaultResolver = r
 diff --git a/hub/route/proxies.go b/hub/route/proxies.go
@@ -686,4 +706,3 @@ index 0000000..2a9332e
 +}
 -- 
 2.51.0
-

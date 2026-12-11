@@ -1,3 +1,9 @@
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Subject: [PATCH] go_repository: apply patches before running Gazelle
+
+Run ctx.patch before Gazelle so patched Go files and imports are reflected in
+generated BUILD.bazel files, while keeping patch_cmds after Gazelle.
+---
 diff --git a/internal/go_repository.bzl b/internal/go_repository.bzl
 --- a/internal/go_repository.bzl
 +++ b/internal/go_repository.bzl

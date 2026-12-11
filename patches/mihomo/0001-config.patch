@@ -1,5 +1,5 @@
 From 9436e0b5c37cfabf59d295fad653f74966449619 Mon Sep 17 00:00:00 2001
-From: rebase <rebase@local>
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 05:48:18 +0800
 Subject: [PATCH] config: load native tailnet settings
 

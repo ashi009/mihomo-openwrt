@@ -1,3 +1,9 @@
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Subject: [PATCH] device,conn: lower batch and queue sizes for low-memory routers
+
+Lower IdealBatchSize to 64 (preserving 64 KiB GSO/GRO splits at Tailscale's
+1280 MTU) and queue sizes from 1024 to 128 to reduce router RAM pressure.
+---
 diff --git a/conn/conn.go b/conn/conn.go
 index 90d7216..a36a58c 100644
 --- a/conn/conn.go

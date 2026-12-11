@@ -1,5 +1,5 @@
 From 93917330991f5d5c9bfd73de0ed3da803919a06c Mon Sep 17 00:00:00 2001
-From: Xiaoyi Shi <xiaoyi.shi@wondersco.com>
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 23:48:41 +0800
 Subject: [PATCH] dns: collect address answers with their effective TTLs
 

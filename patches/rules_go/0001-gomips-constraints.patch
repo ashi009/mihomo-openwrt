@@ -1,4 +1,8 @@
-# Upstream PR: https://github.com/bazel-contrib/rules_go/pull/4837 (issue #4835)
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Subject: [PATCH] constraints: support GOMIPS and GOMIPS64 platform constraints
+
+Upstream PR: https://github.com/bazel-contrib/rules_go/pull/4837 (issue #4835)
+---
 diff --git a/BUILD.bazel b/BUILD.bazel
 index 360e100..ec54ec2 100644
 --- a/BUILD.bazel

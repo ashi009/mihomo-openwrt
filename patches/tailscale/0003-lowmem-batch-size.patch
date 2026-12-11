@@ -1,3 +1,9 @@
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Subject: [PATCH] net/batching: lower MaximumWriteBatchSize to 64
+
+Match WireGuard-Go's lowered batch size (64) to cut per-socket batch
+allocations on low-memory routers.
+---
 diff --git a/net/batching/conn.go b/net/batching/conn.go
 index 5c573aa..9a1b1e0 100644
 --- a/net/batching/conn.go

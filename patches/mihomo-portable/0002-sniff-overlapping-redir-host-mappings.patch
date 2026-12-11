@@ -1,5 +1,5 @@
 From 36e319ee172eb8d6791f23233923502573f065fd Mon Sep 17 00:00:00 2001
-From: Xiaoyi Shi <xiaoyi.shi@wondersco.com>
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 23:48:41 +0800
 Subject: [PATCH] sniffer: sniff overlapping redir-host mappings
 

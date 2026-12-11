@@ -1,5 +1,5 @@
 From cae08973222e783c80825f41e0013e5273791a00 Mon Sep 17 00:00:00 2001
-From: rebase <rebase@local>
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 05:52:16 +0800
 Subject: [PATCH] tstun: allow injected packets without netstack
 

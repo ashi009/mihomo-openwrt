@@ -1,5 +1,5 @@
 From 9e5a4868cd28dc4c8cc361996b24545255288788 Mon Sep 17 00:00:00 2001
-From: rebase <rebase@local>
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 05:48:18 +0800
 Subject: [PATCH] executor: apply and stop the native tailnet backend
 
@@ -27,8 +27,8 @@ index 8b64e4f..6d9863a 100644
  	log.SetLevel(cfg.General.LogLevel)
  
 +	if err := tailnet.Apply(cfg.Tailnet); err != nil {
-+		log.Errorln("[Tailnet] startup failed: %v", err)
-+		return
++		Shutdown()
++		log.Fatalln("[Tailnet] startup failed: %v", err)
 +	}
  	tunnel.OnSuspend()
  

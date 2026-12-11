@@ -3,6 +3,8 @@ From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 18:25:00 +0800
 Subject: [PATCH] tun: add native capture policy, DNS sets, and slim MIPStack stub
 
+Implement the capture policy, provider set exclusions, DNS bypass sets,
+interface prefix lookup, and stub out MIPStack to keep router builds slim.
 ---
 diff --git a/capture_dns_linux.go b/capture_dns_linux.go
 new file mode 100644
@@ -158,7 +160,7 @@ index 0000000..1111111
 +	"golang.org/x/sys/unix"
 +)
 +
-+// PackageManagedTun identifies the device reserved by the OpenWrt package.
++// PackageManagedTun identifies the fixed persistent TUN device owned by the OpenWrt APK scripts.
 +func (p *CapturePolicy) PackageManagedTun(name string) bool {
 +	return p != nil && p.Firewall4Managed && name == "mihomo0"
 +}
@@ -237,7 +239,7 @@ new file mode 100644
 index 0000000..1111111
 --- /dev/null
 +++ b/capture_policy.go
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,92 @@
 +package tun
 +
 +import (
@@ -245,6 +247,9 @@ index 0000000..1111111
 +	"net/netip"
 +	"slices"
 +)
++
++// CaptureTableName matches Mihomo's sing_tun AutoRedirect TableName for the router nftables table.
++const CaptureTableName = "mihomo"
 +
 +// CapturePolicy selects forwarded IPv4 TCP/UDP flows. DNS has its own scope
 +// and is redirected before destination exclusions. A nil policy is upstream
@@ -332,7 +337,7 @@ new file mode 100644
 index 0000000..1111111
 --- /dev/null
 +++ b/capture_policy_linux.go
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,280 @@
 +//go:build linux
 +
 +package tun
@@ -345,6 +350,13 @@ index 0000000..1111111
 +	"github.com/metacubex/nftables/expr"
 +	"go4.org/netipx"
 +	"golang.org/x/sys/unix"
++)
++
++// Upstream sing-tun redirect_nftables_rules.go assigns set IDs 1..4
++// (ID 3 is inet4_route_exclude_address_set); staticExcludeIPv4SetID picks 9 to avoid collisions.
++const (
++	routeExcludeAddressSetID = 3
++	staticExcludeIPv4SetID   = 9
 +)
 +
 +// These chains run before both first-packet selection and conntrack mark
@@ -529,7 +541,7 @@ index 0000000..1111111
 +		if p.FakeIP.IsValid() {
 +			matches = prefixExpr(p.FakeIP, false, true)
 +		}
-+		matches = append(matches, nftablesCreateDestinationIPSetExprs(3, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false)...)
++		matches = append(matches, nftablesCreateDestinationIPSetExprs(routeExcludeAddressSetID, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false)...)
 +		add(policy, matches, bypass)
 +	}
 +	// Only TCP/UDP can reach the transport-port expression below.
@@ -596,7 +608,7 @@ index 0000000..1111111
 +	}
 +	set := &nftables.Set{
 +		Table:    table,
-+		ID:       9,
++		ID:       staticExcludeIPv4SetID,
 +		Name:     "inet4_route_exclude_static_set",
 +		Interval: true,
 +		KeyType:  nftables.TypeIPAddr,
