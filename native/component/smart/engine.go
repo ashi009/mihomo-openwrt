@@ -1,10 +1,10 @@
 package smart
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -53,13 +53,10 @@ type NodeRank struct {
 	ConsecFails int     `json:"consecFails,omitempty"`
 }
 
-// Config configures a group's Smart Engine.
 type Config struct {
-	GroupName string
 	Tolerance uint16
 	CostRegex string
 	CostPower *float64
-	Now       func() time.Time
 }
 
 // ProxySnapshot provides the current proxy state and URLTest history needed by Engine.
@@ -112,12 +109,9 @@ type rankedNode struct {
 	metrics       nodeMetrics
 }
 
-// Engine implements dual-window reliability scoring, cost-aware selection, hysteresis,
-// circuit-breaker cooldown, panic protection, and bounded per-host stickiness.
 type Engine struct {
-	groupName  string
 	tolerance  uint16
-	costParser *CostParser
+	costParser *costParser
 	nowFn      func() time.Time
 
 	mu              sync.Mutex
@@ -127,9 +121,8 @@ type Engine struct {
 	recentFailNodes map[string]time.Time
 }
 
-// NewEngine constructs an Engine from cfg.
 func NewEngine(cfg Config) (*Engine, error) {
-	cp, err := NewCostParser(cfg.CostRegex, cfg.CostPower)
+	cp, err := newCostParser(cfg.CostRegex, cfg.CostPower)
 	if err != nil {
 		return nil, err
 	}
@@ -137,24 +130,14 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if tol == 0 {
 		tol = defaultToleranceMs
 	}
-	nowFn := cfg.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
 	return &Engine{
-		groupName:       cfg.GroupName,
 		tolerance:       tol,
 		costParser:      cp,
-		nowFn:           nowFn,
+		nowFn:           time.Now,
 		stats:           make(map[string]*NodeStats),
 		hosts:           newHostLRU(defaultHostCapacity, defaultPinTTL),
 		recentFailNodes: make(map[string]time.Time),
 	}, nil
-}
-
-// GroupName returns the configured group name.
-func (e *Engine) GroupName() string {
-	return e.groupName
 }
 
 // Ingest absorbs newly recorded URLTest DelayHistory entries from proxies.
@@ -253,9 +236,6 @@ func (e *Engine) tripCooldownLocked(st *NodeStats, node string, now time.Time) {
 // RecordNodeFailure applies a node-level reliability penalty and exponential cooldown
 // unless group-level Panic Guard detects simultaneous failures across >= half the group.
 func (e *Engine) RecordNodeFailure(node string, totalNodes int) {
-	if node == "" {
-		return
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -271,11 +251,7 @@ func (e *Engine) RecordNodeFailure(node string, totalNodes int) {
 	e.tripCooldownLocked(st, node, now)
 }
 
-// RecordDialSuccess clears runtime cooldown and pins host affinity.
 func (e *Engine) RecordDialSuccess(node, host string) {
-	if node == "" {
-		return
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -291,11 +267,7 @@ func (e *Engine) RecordDialSuccess(node, host string) {
 	}
 }
 
-// RecordFirstByteSuccess clears runtime failure streaks once payload bytes flow.
 func (e *Engine) RecordFirstByteSuccess(node string) {
-	if node == "" {
-		return
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -310,12 +282,9 @@ func (e *Engine) RecordFirstByteSuccess(node string) {
 	st.cooldownUntil = time.Time{}
 }
 
-// RecordFirstByteFailure tracks consecutive first-byte transport errors within firstByteWindow
-// and triggers cooldown without poisoning long-term Beta reliability.
+// RecordFirstByteFailure requires consecutive transport errors within firstByteWindow
+// before tripping cooldown, leaving long-term Beta reliability untouched.
 func (e *Engine) RecordFirstByteFailure(node string, totalNodes int) bool {
-	if node == "" {
-		return false
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -549,22 +518,25 @@ func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time
 	}
 
 	sortByScore := func(items []rankedNode) {
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].hasRTT != items[j].hasRTT {
-				return items[i].hasRTT
+		slices.SortStableFunc(items, func(a, b rankedNode) int {
+			if a.hasRTT != b.hasRTT {
+				if a.hasRTT {
+					return -1
+				}
+				return 1
 			}
-			if items[i].metrics.score != items[j].metrics.score {
-				return items[i].metrics.score < items[j].metrics.score
+			if c := cmp.Compare(a.metrics.score, b.metrics.score); c != 0 {
+				return c
 			}
-			return items[i].idx < items[j].idx
+			return cmp.Compare(a.idx, b.idx)
 		})
 	}
 	sortByScore(eligible)
-	sort.SliceStable(cooled, func(i, j int) bool {
-		if !cooled[i].cooldownUntil.Equal(cooled[j].cooldownUntil) {
-			return cooled[i].cooldownUntil.Before(cooled[j].cooldownUntil)
+	slices.SortStableFunc(cooled, func(a, b rankedNode) int {
+		if c := a.cooldownUntil.Compare(b.cooldownUntil); c != 0 {
+			return c
 		}
-		return cooled[i].metrics.score < cooled[j].metrics.score
+		return cmp.Compare(a.metrics.score, b.metrics.score)
 	})
 	sortByScore(dead)
 

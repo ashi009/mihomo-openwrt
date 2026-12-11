@@ -6,7 +6,7 @@ Subject: [PATCH] feat(smart): replace fork smart with native SRE smart group
 
 ---
  adapter/outboundgroup/parser.go |   7 +
- adapter/outboundgroup/smart.go  | 357 ++++++++++++++++++++++++++++++++
+ adapter/outboundgroup/smart.go  | 368 ++++++++++++++++++++++++++++++++
  adapter/outboundgroup/util.go   |   2 +
  constant/adapters.go            |   4 +
  hub/executor/executor.go        |  14 ++
@@ -38,7 +38,7 @@ new file mode 100644
 index 0000000..4a641e6
 --- /dev/null
 +++ b/adapter/outboundgroup/smart.go
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,368 @@
 +package outboundgroup
 +
 +import (
@@ -46,6 +46,7 @@ index 0000000..4a641e6
 +	"encoding/json"
 +	"errors"
 +	"net"
++	"sync"
 +	"time"
 +
 +	"github.com/metacubex/mihomo/common/callback"
@@ -61,19 +62,15 @@ index 0000000..4a641e6
 +const smartMaxDialAttempts = 3
 +
 +type SmartOption struct {
-+	Tolerance      uint16   `group:"tolerance,omitempty"`
-+	CostRegex      string   `group:"cost-regex,omitempty"`
-+	CostPower      *float64 `group:"cost-power,omitempty"`
-+	PolicyPriority string   `group:"policy-priority,omitempty"`
-+	UseLightGBM    bool     `group:"uselightgbm,omitempty"`
-+	CollectData    bool     `group:"collectdata,omitempty"`
-+	SampleRate     float64  `group:"sample-rate,omitempty"`
-+	PreferASN      bool     `group:"prefer-asn,omitempty"`
++	Tolerance uint16   `group:"tolerance,omitempty"`
++	CostRegex string   `group:"cost-regex,omitempty"`
++	CostPower *float64 `group:"cost-power,omitempty"`
 +}
 +
 +type Smart struct {
 +	*GroupBase
 +	engine         *smart.Engine
++	selectedMu     sync.RWMutex
 +	selected       string
 +	testUrl        string
 +	expectedStatus string
@@ -88,16 +85,12 @@ index 0000000..4a641e6
 +		option.URL = C.DefaultTestURL
 +	}
 +	eng, err := smart.NewEngine(smart.Config{
-+		GroupName: option.Name,
 +		Tolerance: smartOption.Tolerance,
 +		CostRegex: smartOption.CostRegex,
 +		CostPower: smartOption.CostPower,
 +	})
 +	if err != nil {
 +		return nil, err
-+	}
-+	if cache := cachefile.Cache(); cache != nil && cache.DB != nil {
-+		eng.ImportStats(smart.LoadGroup(cache.DB, option.Name))
 +	}
 +
 +	return &Smart{
@@ -121,32 +114,57 @@ index 0000000..4a641e6
 +	}, nil
 +}
 +
-+func (s *Smart) snapshots(proxies []C.Proxy) ([]smart.ProxySnapshot, map[string]C.Proxy) {
++func (s *Smart) snapshots(proxies []C.Proxy) []smart.ProxySnapshot {
 +	snaps := make([]smart.ProxySnapshot, len(proxies))
-+	byName := make(map[string]C.Proxy, len(proxies))
 +	for i, p := range proxies {
-+		name := p.Name()
-+		byName[name] = p
 +		snaps[i] = smart.ProxySnapshot{
-+			Name:       name,
++			Name:       p.Name(),
 +			Alive:      p.AliveForTestUrl(s.testUrl),
 +			SupportUDP: p.SupportUDP(),
 +			History:    p.DelayHistoryForTestUrl(s.testUrl),
 +		}
 +	}
++	return snaps
++}
++
++func (s *Smart) snapshotsByName(proxies []C.Proxy) ([]smart.ProxySnapshot, map[string]C.Proxy) {
++	snaps := s.snapshots(proxies)
++	byName := make(map[string]C.Proxy, len(proxies))
++	for i, p := range proxies {
++		byName[snaps[i].Name] = p
++	}
 +	return snaps, byName
 +}
 +
++func hostFromMetadata(metadata *C.Metadata) string {
++	if metadata == nil {
++		return ""
++	}
++	return smart.EffectiveHost(metadata.Host, metadata.DstIP)
++}
++
++func (s *Smart) selectedName() string {
++	s.selectedMu.RLock()
++	name := s.selected
++	s.selectedMu.RUnlock()
++	return name
++}
++
 +func (s *Smart) selectedProxy(proxies []C.Proxy) C.Proxy {
-+	if s.selected == "" {
++	name := s.selectedName()
++	if name == "" {
 +		return nil
 +	}
 +	for _, p := range proxies {
-+		if p.Name() == s.selected {
++		if p.Name() == name {
 +			return p
 +		}
 +	}
-+	s.selected = ""
++	s.selectedMu.Lock()
++	if s.selected == name {
++		s.selected = ""
++	}
++	s.selectedMu.Unlock()
 +	return nil
 +}
 +
@@ -182,6 +200,44 @@ index 0000000..4a641e6
 +	})
 +}
 +
++func dialSmart[T any](
++	s *Smart,
++	ctx context.Context,
++	proxies []C.Proxy,
++	host string,
++	isUDP bool,
++	dial func(C.Proxy) (T, error),
++) (T, C.Proxy, error) {
++	snaps, byName := s.snapshotsByName(proxies)
++	candidates := s.engine.SelectCandidates(snaps, host, isUDP)
++	attempts := min(len(candidates), smartMaxDialAttempts)
++
++	var zero T
++	var finalErr error
++	for i := 0; i < attempts; i++ {
++		p := byName[candidates[i]]
++		if p == nil {
++			continue
++		}
++		conn, err := dial(p)
++		if err != nil {
++			finalErr = err
++			if isFatalDialError(ctx, err) {
++				return zero, nil, err
++			}
++			s.engine.RecordNodeFailure(p.Name(), len(proxies))
++			continue
++		}
++		return conn, p, nil
++	}
++
++	if finalErr == nil {
++		finalErr = errors.New("no available proxy")
++	}
++	s.onDialFailed(C.Smart, finalErr, s.healthCheck)
++	return zero, nil, finalErr
++}
++
 +func (s *Smart) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
 +	proxies := s.GetProxies(true)
 +	if p := s.selectedProxy(proxies); p != nil {
@@ -203,37 +259,14 @@ index 0000000..4a641e6
 +		return c, nil
 +	}
 +
-+	host := ""
-+	if metadata != nil {
-+		host = smart.EffectiveHost(metadata.Host, metadata.DstIP)
++	host := hostFromMetadata(metadata)
++	c, p, err := dialSmart(s, ctx, proxies, host, false, func(p C.Proxy) (C.Conn, error) {
++		return p.DialContext(ctx, metadata)
++	})
++	if err != nil {
++		return nil, err
 +	}
-+	snaps, byName := s.snapshots(proxies)
-+	candidates := s.engine.SelectCandidates(snaps, host, false)
-+	attempts := min(len(candidates), smartMaxDialAttempts)
-+
-+	var finalErr error
-+	for i := 0; i < attempts; i++ {
-+		p := byName[candidates[i]]
-+		if p == nil {
-+			continue
-+		}
-+		c, err := p.DialContext(ctx, metadata)
-+		if err != nil {
-+			finalErr = err
-+			if isFatalDialError(ctx, err) {
-+				return nil, err
-+			}
-+			s.engine.RecordNodeFailure(p.Name(), len(proxies))
-+			continue
-+		}
-+		return s.wrapTCPConn(c, p, host, len(proxies)), nil
-+	}
-+
-+	if finalErr == nil {
-+		finalErr = errors.New("no available proxy")
-+	}
-+	s.onDialFailed(C.Smart, finalErr, s.healthCheck)
-+	return nil, finalErr
++	return s.wrapTCPConn(c, p, host, len(proxies)), nil
 +}
 +
 +func (s *Smart) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
@@ -248,40 +281,17 @@ index 0000000..4a641e6
 +		return pc, nil
 +	}
 +
-+	host := ""
-+	if metadata != nil {
-+		host = smart.EffectiveHost(metadata.Host, metadata.DstIP)
++	host := hostFromMetadata(metadata)
++	pc, p, err := dialSmart(s, ctx, proxies, host, true, func(p C.Proxy) (C.PacketConn, error) {
++		return p.ListenPacketContext(ctx, metadata)
++	})
++	if err != nil {
++		return nil, err
 +	}
-+	snaps, byName := s.snapshots(proxies)
-+	candidates := s.engine.SelectCandidates(snaps, host, true)
-+	attempts := min(len(candidates), smartMaxDialAttempts)
-+
-+	var finalErr error
-+	for i := 0; i < attempts; i++ {
-+		p := byName[candidates[i]]
-+		if p == nil {
-+			continue
-+		}
-+		pc, err := p.ListenPacketContext(ctx, metadata)
-+		if err != nil {
-+			finalErr = err
-+			if isFatalDialError(ctx, err) {
-+				return nil, err
-+			}
-+			s.engine.RecordNodeFailure(p.Name(), len(proxies))
-+			continue
-+		}
-+		s.engine.RecordDialSuccess(p.Name(), host)
-+		s.onDialSuccess()
-+		pc.AppendToChains(s)
-+		return pc, nil
-+	}
-+
-+	if finalErr == nil {
-+		finalErr = errors.New("no available proxy")
-+	}
-+	s.onDialFailed(C.Smart, finalErr, s.healthCheck)
-+	return nil, finalErr
++	s.engine.RecordDialSuccess(p.Name(), host)
++	s.onDialSuccess()
++	pc.AppendToChains(s)
++	return pc, nil
 +}
 +
 +func (s *Smart) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
@@ -289,14 +299,9 @@ index 0000000..4a641e6
 +	if p := s.selectedProxy(proxies); p != nil {
 +		return p
 +	}
-+	host := ""
-+	isUDP := false
-+	if metadata != nil {
-+		host = smart.EffectiveHost(metadata.Host, metadata.DstIP)
-+		isUDP = metadata.NetWork == C.UDP
-+	}
-+	snaps, byName := s.snapshots(proxies)
-+	candidates := s.engine.SelectCandidates(snaps, host, isUDP)
++	isUDP := metadata != nil && metadata.NetWork == C.UDP
++	snaps, byName := s.snapshotsByName(proxies)
++	candidates := s.engine.SelectCandidates(snaps, hostFromMetadata(metadata), isUDP)
 +	if len(candidates) > 0 {
 +		if p := byName[candidates[0]]; p != nil {
 +			return p
@@ -310,8 +315,7 @@ index 0000000..4a641e6
 +	if p := s.selectedProxy(proxies); p != nil {
 +		return p.Name()
 +	}
-+	snaps, _ := s.snapshots(proxies)
-+	return s.engine.Primary(snaps)
++	return s.engine.Primary(s.snapshots(proxies))
 +}
 +
 +func (s *Smart) Set(name string) error {
@@ -336,7 +340,9 @@ index 0000000..4a641e6
 +}
 +
 +func (s *Smart) ForceSet(name string) {
++	s.selectedMu.Lock()
 +	s.selected = name
++	s.selectedMu.Unlock()
 +}
 +
 +func (s *Smart) SupportUDP() bool {
@@ -362,7 +368,7 @@ index 0000000..4a641e6
 +		"all":            all,
 +		"testUrl":        s.testUrl,
 +		"expectedStatus": s.expectedStatus,
-+		"fixed":          s.selected,
++		"fixed":          s.selectedName(),
 +		"hidden":         s.Hidden(),
 +		"icon":           s.Icon(),
 +		"emptyFallback":  s.EmptyFallback().Name(),
@@ -382,12 +388,17 @@ index 0000000..4a641e6
 +}
 +
 +func (s *Smart) Rankings() []smart.NodeRank {
-+	snaps, _ := s.snapshots(s.GetProxies(false))
-+	return s.engine.Rankings(snaps)
++	return s.engine.Rankings(s.snapshots(s.GetProxies(false)))
 +}
 +
 +func (s *Smart) Reset() {
 +	s.engine.Reset()
++}
++
++func (s *Smart) Load() {
++	if cache := cachefile.Cache(); cache != nil && cache.DB != nil {
++		s.engine.ImportStats(smart.LoadGroup(cache.DB, s.Name()))
++	}
 +}
 +
 +func (s *Smart) Close() error {
@@ -454,20 +465,40 @@ index eceda8b..e420dab 100644
  	tunnel.OnSuspend()
  
  	ca.ResetCertificate()
-@@ -591,7 +592,20 @@ func updateIPTables(cfg *config.Config) {
+@@ -105,6 +106,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
+ 	updateExperimental(cfg.Experimental)
+ 	updateUsers(cfg.Users)
+ 	updateProxies(cfg.Proxies, cfg.Providers)
++	loadSmart()
+ 	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders)
+ 	updateSniffer(cfg.Sniffer)
+ 	updateHosts(cfg.Hosts)
+@@ -591,7 +593,32 @@ func updateIPTables(cfg *config.Config) {
  	log.Infoln("[IPTABLES] Setting iptables completed")
  }
  
-+func closeSmart() {
++func eachSmart(fn func(*outboundgroup.Smart)) {
 +	for _, proxy := range tunnel.Proxies() {
 +		if proxy.Type() == C.Smart {
 +			if sg, ok := proxy.Adapter().(*outboundgroup.Smart); ok {
-+				if err := sg.Close(); err != nil {
-+					log.Warnln("[Smart] save stats for %s failed: %v", sg.Name(), err)
-+				}
++				fn(sg)
 +			}
 +		}
 +	}
++}
++
++func loadSmart() {
++	eachSmart(func(sg *outboundgroup.Smart) {
++		sg.Load()
++	})
++}
++
++func closeSmart() {
++	eachSmart(func(sg *outboundgroup.Smart) {
++		if err := sg.Close(); err != nil {
++			log.Warnln("[Smart] save stats for %s failed: %v", sg.Name(), err)
++		}
++	})
 +}
 +
  func Shutdown() {
@@ -491,12 +522,11 @@ index f2eda53..3f169e4 100644
  
  	"github.com/metacubex/chi"
  	"github.com/metacubex/chi/render"
-@@ -11,6 +15,8 @@ import (
+@@ -11,6 +15,7 @@ import (
  func cacheRouter() http.Handler {
  	r := chi.NewRouter()
  	r.Post("/fakeip/flush", flushFakeIPPool)
 +	r.Post("/smart/flush", flushSmartCache)
-+	r.Post("/smart/flush/{config}", flushSmartCache)
  	r.Post("/dns/flush", flushDnsCache)
  	return r
  }

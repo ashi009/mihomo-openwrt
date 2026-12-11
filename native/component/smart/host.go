@@ -12,6 +12,7 @@ const (
 	defaultPinTTL       = 15 * time.Minute
 )
 
+// Keep a compact multi-label suffix list instead of embedding x/net/publicsuffix (~100+ KiB) in router binaries.
 var twoLabelSuffixes = map[string]struct{}{
 	"co.uk": {}, "org.uk": {}, "ac.uk": {},
 	"co.jp": {}, "ne.jp": {}, "or.jp": {}, "ac.jp": {},
@@ -60,12 +61,6 @@ type hostLRU struct {
 }
 
 func newHostLRU(capacity int, ttl time.Duration) *hostLRU {
-	if capacity <= 0 {
-		capacity = defaultHostCapacity
-	}
-	if ttl <= 0 {
-		ttl = defaultPinTTL
-	}
 	return &hostLRU{
 		capacity: capacity,
 		ttl:      ttl,

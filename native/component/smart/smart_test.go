@@ -17,10 +17,20 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 )
 
-func TestCostParser(t *testing.T) {
-	cp, err := NewCostParser("", nil)
+func newTestEngine(t *testing.T, cfg Config, nowFn func() time.Time) *Engine {
+	t.Helper()
+	eng, err := NewEngine(cfg)
 	if err != nil {
-		t.Fatalf("default NewCostParser failed: %v", err)
+		t.Fatal(err)
+	}
+	eng.nowFn = nowFn
+	return eng
+}
+
+func TestCostParser(t *testing.T) {
+	cp, err := newCostParser("", nil)
+	if err != nil {
+		t.Fatalf("default newCostParser failed: %v", err)
 	}
 
 	cases := []struct {
@@ -48,27 +58,27 @@ func TestCostParser(t *testing.T) {
 	}
 
 	zero := 0.0
-	cpZero, err := NewCostParser("", &zero)
+	cpZero, err := newCostParser("", &zero)
 	if err != nil {
-		t.Fatalf("zero power NewCostParser failed: %v", err)
+		t.Fatalf("zero power newCostParser failed: %v", err)
 	}
 	if got := cpZero.Factor("HK-5x"); got != 1.0 {
 		t.Errorf("zero-power Factor = %v, want 1.0", got)
 	}
 
-	cpCustom, err := NewCostParser(`\[rate=([0-9.]+)\]`, nil)
+	cpCustom, err := newCostParser(`\[rate=([0-9.]+)\]`, nil)
 	if err != nil {
-		t.Fatalf("custom NewCostParser failed: %v", err)
+		t.Fatalf("custom newCostParser failed: %v", err)
 	}
 	if got := cpCustom.Multiplier("node [rate=2.5]"); got != 2.5 {
 		t.Errorf("custom Multiplier = %v, want 2.5", got)
 	}
 
-	if _, err := NewCostParser("no-capture-group", nil); err == nil {
+	if _, err := newCostParser("no-capture-group", nil); err == nil {
 		t.Fatal("expected error for regex without capture group")
 	}
 	neg := -0.5
-	if _, err := NewCostParser("", &neg); err == nil {
+	if _, err := newCostParser("", &neg); err == nil {
 		t.Fatal("expected error for negative cost-power")
 	}
 }
@@ -87,13 +97,7 @@ func probeSeries(start time.Time, step time.Duration, delays ...uint16) []C.Dela
 func TestDualWindowReliabilityAndDecay(t *testing.T) {
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "test",
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
 
 	// Steady node: 20/20 probes succeed at 120ms.
 	steadyHist := probeSeries(base, 5*time.Minute,
@@ -133,14 +137,7 @@ func TestDualWindowReliabilityAndDecay(t *testing.T) {
 func TestHysteresisPreventsFlapping(t *testing.T) {
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "test",
-		Tolerance: 20,
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{Tolerance: 20}, func() time.Time { return now })
 
 	proxies := []ProxySnapshot{
 		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 100, 100, 100)},
@@ -174,13 +171,7 @@ func TestHysteresisPreventsFlapping(t *testing.T) {
 func TestCooldownBackoffAndProbeRecovery(t *testing.T) {
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "test",
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
 
 	proxies := []ProxySnapshot{
 		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 50, 50)},
@@ -230,13 +221,7 @@ func TestCooldownBackoffAndProbeRecovery(t *testing.T) {
 func TestGroupPanicGuard(t *testing.T) {
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "test",
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
 
 	proxies := []ProxySnapshot{
 		{Name: "N1", Alive: true, History: probeSeries(base, time.Minute, 50)},
@@ -265,13 +250,7 @@ func TestGroupPanicGuard(t *testing.T) {
 func TestHostStickinessLRUCapAndBypass(t *testing.T) {
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "test",
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
 
 	if got := EffectiveHost("chat.openai.com.", netip.Addr{}); got != "openai.com" {
 		t.Fatalf("EffectiveHost(chat.openai.com.) = %q, want openai.com", got)
@@ -470,13 +449,7 @@ func TestStorePersistenceAndLegacyTolerance(t *testing.T) {
 
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "JP",
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
 
 	eng.Ingest([]ProxySnapshot{
 		{Name: "jp1", Alive: true, History: probeSeries(base, time.Minute, 50, 60)},
@@ -506,10 +479,7 @@ func TestStorePersistenceAndLegacyTolerance(t *testing.T) {
 
 	// Import 8h later: long-window values decay by 0.5x.
 	now = base.Add(8 * time.Hour)
-	eng2, _ := NewEngine(Config{
-		GroupName: "JP",
-		Now:       func() time.Time { return now },
-	})
+	eng2 := newTestEngine(t, Config{}, func() time.Time { return now })
 	eng2.ImportStats(loaded)
 	st2 := eng2.ExportStats()["jp1"]
 	if math.Abs(st2.AlphaLong-1.0) > 0.05 {
@@ -527,13 +497,7 @@ func TestStorePersistenceAndLegacyTolerance(t *testing.T) {
 func TestRankingsFormatAndDebugFields(t *testing.T) {
 	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "US",
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
 
 	proxies := []ProxySnapshot{
 		{Name: "us-0.1x", Alive: true, History: probeSeries(base, time.Minute, 180, 200)},
@@ -582,13 +546,7 @@ func TestRankingsFormatAndDebugFields(t *testing.T) {
 func TestFirstByteConsecutiveFailureThreshold(t *testing.T) {
 	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	now := base
-	eng, err := NewEngine(Config{
-		GroupName: "JP",
-		Now:       func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
 
 	proxies := []ProxySnapshot{
 		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 100)},

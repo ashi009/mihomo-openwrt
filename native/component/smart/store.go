@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/metacubex/bbolt"
 )
@@ -14,16 +13,8 @@ var smartStatsBucket = []byte("smart_stats")
 const statsSchemaVersion = 1
 
 type persistedNode struct {
-	Version       int       `json:"v"`
-	AlphaShort    float64   `json:"as"`
-	BetaShort     float64   `json:"bs"`
-	AlphaLong     float64   `json:"al"`
-	BetaLong      float64   `json:"bl"`
-	RTTEWMA       float64   `json:"rtt"`
-	JitterEWMA    float64   `json:"jit"`
-	HasRTT        bool      `json:"has_rtt"`
-	UpdatedAt     time.Time `json:"updated"`
-	LastProbeNano int64     `json:"last_probe"`
+	Version int `json:"v"`
+	NodeStats
 }
 
 func groupKeyPrefix(groupName string) []byte {
@@ -56,17 +47,8 @@ func LoadGroup(db *bbolt.DB, groupName string) map[string]*NodeStats {
 			if err := json.Unmarshal(v, &rec); err != nil || rec.Version != statsSchemaVersion {
 				continue
 			}
-			out[nodeName] = &NodeStats{
-				AlphaShort:    rec.AlphaShort,
-				BetaShort:     rec.BetaShort,
-				AlphaLong:     rec.AlphaLong,
-				BetaLong:      rec.BetaLong,
-				RTTEWMA:       rec.RTTEWMA,
-				JitterEWMA:    rec.JitterEWMA,
-				HasRTT:        rec.HasRTT,
-				UpdatedAt:     rec.UpdatedAt,
-				LastProbeNano: rec.LastProbeNano,
-			}
+			st := rec.NodeStats
+			out[nodeName] = &st
 		}
 		return nil
 	})
@@ -101,16 +83,8 @@ func SaveGroup(db *bbolt.DB, groupName string, stats map[string]*NodeStats) erro
 				continue
 			}
 			rec := persistedNode{
-				Version:       statsSchemaVersion,
-				AlphaShort:    st.AlphaShort,
-				BetaShort:     st.BetaShort,
-				AlphaLong:     st.AlphaLong,
-				BetaLong:      st.BetaLong,
-				RTTEWMA:       st.RTTEWMA,
-				JitterEWMA:    st.JitterEWMA,
-				HasRTT:        st.HasRTT,
-				UpdatedAt:     st.UpdatedAt,
-				LastProbeNano: st.LastProbeNano,
+				Version:   statsSchemaVersion,
+				NodeStats: *st,
 			}
 			data, err := json.Marshal(rec)
 			if err != nil {
