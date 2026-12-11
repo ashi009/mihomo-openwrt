@@ -65,17 +65,18 @@ diff --git a/dns/capture.go b/dns/capture.go
 index 05df8a5..f37b9a6 100644
 --- a/dns/capture.go
 +++ b/dns/capture.go
-@@ -3,6 +3,9 @@ package dns
+@@ -3,6 +3,10 @@ package dns
  import (
  	"maps"
  	"net/netip"
++	"sync"
 +	"time"
 +
 +	"github.com/metacubex/mihomo/common/lru"
  )
  
  // SetCaptureIPv4 publishes routable answers before recording or serving them.
-@@ -28,3 +31,71 @@ func (s *Service) SetCaptureIPv4(publish func(string, map[netip.Addr]uint32) err
+@@ -28,3 +32,76 @@ func (s *Service) SetCaptureIPv4(publish func(string, map[netip.Addr]uint32) err
  		return nil
  	}
  }
@@ -84,6 +85,7 @@ index 05df8a5..f37b9a6 100644
 +// if an IP was recently claimed by a captured/proxied query, subsequent
 +// direct queries sharing that IP remain captured until the claim expires.
 +type CapturePublisher struct {
++	mu           sync.Mutex
 +	classify     func(string) bool
 +	publish      func(map[netip.Addr]uint32, bool) error
 +	captureUntil *lru.LruCache[netip.Addr, int64]
@@ -100,12 +102,16 @@ index 05df8a5..f37b9a6 100644
 +}
 +
 +func (p *CapturePublisher) Reset() {
++	p.mu.Lock()
++	defer p.mu.Unlock()
 +	if p.captureUntil != nil {
 +		p.captureUntil.Clear()
 +	}
 +}
 +
 +func (p *CapturePublisher) Publish(host string, ttls map[netip.Addr]uint32) error {
++	p.mu.Lock()
++	defer p.mu.Unlock()
 +	nowNano := p.now().UnixNano()
 +	if !p.classify(host) {
 +		for ip, ttl := range ttls {
@@ -152,11 +158,12 @@ new file mode 100644
 index 0000000..e6b734c
 --- /dev/null
 +++ b/dns/capture_test.go
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,114 @@
 +package dns
 +
 +import (
 +	"net/netip"
++	"sync"
 +	"testing"
 +	"time"
 +)
@@ -240,6 +247,32 @@ index 0000000..e6b734c
 +		t.Fatalf("expected direct publish after Reset, got %+v", calls)
 +	}
 +}
++
++func TestCapturePublisherConcurrentRace(t *testing.T) {
++	sharedIP := netip.MustParseAddr("23.61.213.25")
++	pub := NewCapturePublisher(
++		func(host string) bool { return host == "direct.test" },
++		func(map[netip.Addr]uint32, bool) error { return nil },
++	)
++	var wg sync.WaitGroup
++	for g := 0; g < 4; g++ {
++		wg.Add(1)
++		go func(id int) {
++			defer wg.Done()
++			for i := 0; i < 100; i++ {
++				host := "proxied.test"
++				if (id+i)%2 == 0 {
++					host = "direct.test"
++				}
++				_ = pub.Publish(host, map[netip.Addr]uint32{sharedIP: 60})
++				if i%25 == 0 {
++					pub.Reset()
++				}
++			}
++		}(g)
++	}
++	wg.Wait()
++}
 diff --git a/dns/resolver.go b/dns/resolver.go
 index b8742f2..b852176 100644
 --- a/dns/resolver.go
@@ -315,9 +348,9 @@ index 14d378a..519ac9e 100644
 +			direct, _ := tunnel.MatchDomainDirect(host)
 +			return direct
 +		}
-+		directPolicy = c.ProxyServerNameserver
++		directPolicy = c.DirectNameServer
 +		if len(directPolicy) == 0 {
-+			directPolicy = c.DirectNameServer
++			directPolicy = c.ProxyServerNameserver
 +		}
 +	}
 +
@@ -471,7 +504,7 @@ index 0000000..d039dd9
 +				if rp == nil {
 +					continue
 +				}
-+				if rp.Behavior() == P.IPCIDR {
++				if rp.Behavior() != P.Domain {
 +					return false, false
 +				}
 +			default:
@@ -524,7 +557,7 @@ new file mode 100644
 index 0000000..2a9332e
 --- /dev/null
 +++ b/tunnel/dns_bypass_test.go
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,126 @@
 +package tunnel
 +
 +import (
@@ -606,12 +639,15 @@ index 0000000..2a9332e
 +	ruleProviders = map[string]P.RuleProvider{
 +		"cn-ip":     &stubRuleProvider{behavior: P.IPCIDR},
 +		"cn-domain": &stubRuleProvider{behavior: P.Domain},
++		"mixed":     &stubRuleProvider{behavior: P.Classical},
 +	}
 +	rules = []C.Rule{
 +		&stubRule{rt: C.DomainSuffix, payload: "pass.test", adapter: "PASS", match: func(h string) bool { return strings.HasSuffix(h, "pass.test") }},
 +		&stubRule{rt: C.DomainSuffix, payload: "apple.com", adapter: "Apple", match: func(h string) bool { return strings.HasSuffix(h, "apple.com") }},
 +		&stubRule{rt: C.DomainSuffix, payload: "doubleclick.net", adapter: "AdBlock", match: func(h string) bool { return strings.HasSuffix(h, "doubleclick.net") }},
 +		&stubRule{rt: C.DomainSuffix, payload: "openai.com", adapter: "Proxy", match: func(h string) bool { return strings.HasSuffix(h, "openai.com") }},
++		&stubRule{rt: C.RuleSet, payload: "mixed", adapter: "DIRECT", match: func(string) bool { return false }},
++		&stubRule{rt: C.DomainSuffix, payload: "after-classical.test", adapter: "DIRECT", match: func(h string) bool { return strings.HasSuffix(h, "after-classical.test") }},
 +		&stubRule{rt: C.RuleSet, payload: "cn-ip", adapter: "DIRECT", match: func(string) bool { return false }},
 +		&stubRule{rt: C.DomainSuffix, payload: "after-ip.test", adapter: "DIRECT", match: func(h string) bool { return strings.HasSuffix(h, "after-ip.test") }},
 +		&stubRule{rt: C.MATCH, adapter: "Proxy", match: func(string) bool { return true }},
@@ -640,7 +676,10 @@ index 0000000..2a9332e
 +	if direct, decided := MatchDomainDirect("api.openai.com"); direct || !decided {
 +		t.Fatalf("expected api.openai.com -> (false, true), got (%v, %v)", direct, decided)
 +	}
-+	// Domain rule placed after IPCIDR barrier must NOT be evaluated past the IP barrier.
++	// Domain rule placed after Classical or IPCIDR barrier must NOT be evaluated past the barrier.
++	if direct, decided := MatchDomainDirect("after-classical.test"); direct || decided {
++		t.Fatalf("expected after-classical.test stopped at mixed barrier -> (false, false), got (%v, %v)", direct, decided)
++	}
 +	if direct, decided := MatchDomainDirect("after-ip.test"); direct || decided {
 +		t.Fatalf("expected after-ip.test stopped at cn-ip barrier -> (false, false), got (%v, %v)", direct, decided)
 +	}

@@ -51,6 +51,11 @@ register_toolchains(
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(version = "1.27.5")
+# Root package only defines go_binary wrappers embedding upstream mihomo_lib.
+go_sdk.nogo(
+    excludes = ["//:__pkg__"],
+    nogo = "//:nogo",
+)
 
 MIHOMO_TAGS = [
     "no_easytier",

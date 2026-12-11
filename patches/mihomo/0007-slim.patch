@@ -254,7 +254,7 @@ new file mode 100644
 index 0000000..1111111
 --- /dev/null
 +++ b/listener/slim_listener.go
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,207 @@
 +package listener
 +
 +import (
@@ -292,6 +292,8 @@ index 0000000..1111111
 +}
 +
 +func GetTunConf() LC.Tun {
++	tunMux.Lock()
++	defer tunMux.Unlock()
 +	if tunLister == nil {
 +		return LastTunConf
 +	}
@@ -456,6 +458,8 @@ index 0000000..1111111
 +}
 +
 +func Cleanup() {
++	tunMux.Lock()
++	defer tunMux.Unlock()
 +	closeTunListener()
 +}
 diff --git a/listener/tproxy/BUILD.bazel b/listener/tproxy/BUILD.bazel

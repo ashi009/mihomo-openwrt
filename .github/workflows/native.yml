@@ -35,8 +35,8 @@ jobs:
           repository-cache: true
       - name: Test and build APKs
         run: |
-          bazel test \
-            //... \
+          bazel test //... && \
+          bazel test --config=race \
             @com_github_metacubex_mihomo//dns:dns_test \
             @com_github_metacubex_mihomo//tunnel:tunnel_test \
             @com_tailscale//net/dnscache:dnscache_test && \

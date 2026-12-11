@@ -1,5 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
-load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
+load("@rules_go//go:def.bzl", "TOOLS_NOGO", "go_binary", "go_cross_binary", "nogo")
 load(":tags.bzl", "NATIVE_TAGS")
 
 # gazelle:prefix github.com/ashi009/mihomo-openwrt
@@ -13,6 +13,12 @@ exports_files([
 ])
 
 gazelle(name = "gazelle")
+
+nogo(
+    name = "nogo",
+    deps = TOOLS_NOGO,
+    visibility = ["//visibility:public"],
+)
 
 MIHOMO_X_DEFS = {
     "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",

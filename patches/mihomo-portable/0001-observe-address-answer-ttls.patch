@@ -74,7 +74,7 @@ index 0000000..dd36b38
 +		}
 +		ip, ok := netip.AddrFromSlice(addr)
 +		ip = ip.Unmap()
-+		if !ok || (qtype == D.TypeA && !ip.Is4()) || (!includeLocal && !ip.IsGlobalUnicast()) {
++		if !ok || (qtype == D.TypeA && !ip.Is4()) || (qtype == D.TypeAAAA && !ip.Is6()) || (!includeLocal && !ip.IsGlobalUnicast()) {
 +			continue
 +		}
 +		if ttls == nil {
@@ -95,7 +95,7 @@ new file mode 100644
 index 0000000..09624b5
 --- /dev/null
 +++ b/dns/answer_test.go
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,38 @@
 +package dns
 +
 +import (
@@ -110,6 +110,7 @@ index 0000000..09624b5
 +	for _, line := range []string{
 +		"alias.test. 15 IN CNAME edge.test.",
 +		"edge.test. 90 IN AAAA 2001:db8::1",
++		"edge.test. 90 IN AAAA ::ffff:192.0.2.1",
 +		"edge.test. 8 IN A 192.0.2.1",
 +		"other.test. 90 IN A 192.0.2.2",
 +	} {
