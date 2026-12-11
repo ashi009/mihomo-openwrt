@@ -23,6 +23,8 @@ go_test(
     name = "smart_test",
     srcs = ["smart_test.go"],
     embed = [":smart"],
+    pure = "off",
+    race = "on",
     deps = [
         "@com_github_metacubex_bbolt//:bbolt",
         "@com_github_metacubex_mihomo//common/buf",

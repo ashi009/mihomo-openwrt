@@ -347,7 +347,7 @@ index 9cf3e19..eadebf0 100644
  
  func (h *ResolverEnhancer) PatchFrom(o *ResolverEnhancer) {
 +	if h.names != nil && o.names != nil {
-+		h.names = o.names
++		o.names.CloneTo(h.names.LruCache)
 +	}
  	if h.mapping != nil && o.mapping != nil {
  		o.mapping.CloneTo(h.mapping)
