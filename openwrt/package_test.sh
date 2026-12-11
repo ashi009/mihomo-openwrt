@@ -1,24 +1,44 @@
-#!/bin/sh
-set -eu
-repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-package=${1:?usage: package.sh APK_FILE [INIT_SCRIPT] [DOCKERFILE]}
-init_script=${2:-$repo/openwrt/mihomo.init}
-dockerfile=${3:-$repo/tests/linux/Dockerfile}
-package=$(CDPATH= cd -- "$(dirname "$package")" && pwd)/$(basename "$package")
-init_script=$(CDPATH= cd -- "$(dirname "$init_script")" && pwd)/$(basename "$init_script")
-dockerfile=$(CDPATH= cd -- "$(dirname "$dockerfile")" && pwd)/$(basename "$dockerfile")
+#!/bin/bash
+#
+# Verifies OpenWrt APK install, upgrade hooks, stopped-service preservation, and removal.
 
-work=${TEST_TMPDIR:-$(mktemp -d)}
-cleanup() { [ -n "${TEST_TMPDIR:-}" ] || rm -rf "$work"; }
-trap cleanup EXIT
-mkdir -p "$work/docker"
-cp "$dockerfile" "$work/docker/Dockerfile"
-flock /tmp/mihomo-native-test-docker.lock \
-    docker build -q -t mihomo-native-test:local "$work/docker" >/dev/null
+set -euo pipefail
 
-docker run --rm -i --cap-add NET_ADMIN --device /dev/net/tun --network none \
-    -v "$package:/candidate.apk:ro" \
-    -v "$init_script:/repo-init:ro" \
+WORK_DIR=""
+
+abs_path() {
+  local target=$1
+  echo "$(CDPATH= cd -- "$(dirname "${target}")" && pwd)/$(basename "${target}")"
+}
+
+cleanup() {
+  if [[ -z "${TEST_TMPDIR:-}" && -n "${WORK_DIR}" ]]; then
+    rm -rf "${WORK_DIR}"
+  fi
+}
+
+main() {
+  local repo
+  repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+  local package=${1:?usage: package_test.sh APK_FILE [INIT_SCRIPT] [DOCKERFILE]}
+  local init_script=${2:-${repo}/openwrt/mihomo.init}
+  local dockerfile=${3:-${repo}/tests/linux/Dockerfile}
+
+  package=$(abs_path "${package}")
+  init_script=$(abs_path "${init_script}")
+  dockerfile=$(abs_path "${dockerfile}")
+
+  WORK_DIR=${TEST_TMPDIR:-$(mktemp -d)}
+  trap cleanup EXIT
+
+  mkdir -p "${WORK_DIR}/docker"
+  cp "${dockerfile}" "${WORK_DIR}/docker/Dockerfile"
+  flock /tmp/mihomo-native-test-docker.lock \
+    docker build -q -t mihomo-native-test:local "${WORK_DIR}/docker" >/dev/null
+
+  docker run --rm -i --cap-add NET_ADMIN --device /dev/net/tun --network none \
+    -v "${package}:/candidate.apk:ro" \
+    -v "${init_script}:/repo-init:ro" \
     mihomo-native-test:local sh -s <<'SH'
 set -eu
 mkdir -p /etc/init.d /etc/mihomo/tailnet
@@ -82,3 +102,6 @@ test ! -e /tmp/service-enabled
 sha256sum -c /tmp/state.sha256
 printf 'PASS APK install, upgrade hooks, stopped-service preservation and removal\n'
 SH
+}
+
+main "$@"

@@ -1,27 +1,47 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+#
+# Runs Linux E2E tailnet and packet-capture tests against the packaged APK in Docker.
 
-mihomo_apk=$(CDPATH= cd -- "$(dirname "$1")" && pwd)/$(basename "$1")
-tailnet_bin=$(CDPATH= cd -- "$(dirname "$2")" && pwd)/$(basename "$2")
-config_json=$(CDPATH= cd -- "$(dirname "$3")" && pwd)/$(basename "$3")
-capture_json=$(CDPATH= cd -- "$(dirname "$4")" && pwd)/$(basename "$4")
-capture_py=$(CDPATH= cd -- "$(dirname "$5")" && pwd)/$(basename "$5")
-dockerfile=$(CDPATH= cd -- "$(dirname "$6")" && pwd)/$(basename "$6")
+set -euo pipefail
 
-work=${TEST_TMPDIR:-$(mktemp -d)}
-mkdir -p "$work/test" "$work/scripts" "$work/docker"
-cp "$mihomo_apk" "$work/test/mihomo.apk"
-cp "$tailnet_bin" "$work/test/native.test"
-cp "$config_json" "$work/test/config.json"
-cp "$capture_json" "$work/test/capture.json"
-chmod 755 "$work/test/native.test"
-cp "$capture_py" "$work/scripts/capture.py"
-cp "$dockerfile" "$work/docker/Dockerfile"
+WORK_DIR=""
 
-flock /tmp/mihomo-native-test-docker.lock \
-    docker build -q -t mihomo-native-test:local "$work/docker" >/dev/null
+abs_path() {
+  local target=$1
+  echo "$(CDPATH= cd -- "$(dirname "${target}")" && pwd)/$(basename "${target}")"
+}
 
-install_apk='set -eu
+cleanup() {
+  if [[ -z "${TEST_TMPDIR:-}" && -n "${WORK_DIR}" ]]; then
+    rm -rf "${WORK_DIR}"
+  fi
+}
+
+main() {
+  local mihomo_apk tailnet_bin config_json capture_json capture_py dockerfile
+  mihomo_apk=$(abs_path "$1")
+  tailnet_bin=$(abs_path "$2")
+  config_json=$(abs_path "$3")
+  capture_json=$(abs_path "$4")
+  capture_py=$(abs_path "$5")
+  dockerfile=$(abs_path "$6")
+
+  WORK_DIR=${TEST_TMPDIR:-$(mktemp -d)}
+  trap cleanup EXIT
+
+  mkdir -p "${WORK_DIR}/test" "${WORK_DIR}/scripts" "${WORK_DIR}/docker"
+  cp "${mihomo_apk}" "${WORK_DIR}/test/mihomo.apk"
+  cp "${tailnet_bin}" "${WORK_DIR}/test/native.test"
+  cp "${config_json}" "${WORK_DIR}/test/config.json"
+  cp "${capture_json}" "${WORK_DIR}/test/capture.json"
+  chmod 755 "${WORK_DIR}/test/native.test"
+  cp "${capture_py}" "${WORK_DIR}/scripts/capture.py"
+  cp "${dockerfile}" "${WORK_DIR}/docker/Dockerfile"
+
+  flock /tmp/mihomo-native-test-docker.lock \
+    docker build -q -t mihomo-native-test:local "${WORK_DIR}/docker" >/dev/null
+
+  local install_apk='set -eu
 arch=$(apk --print-arch)
 apk mkpkg --info name:openwrt-test-deps --info version:1-r0 --info "arch:$arch" \
     --info "provides:uci=1 procd=1 kmod-tun=1 firewall4=1 ip-full=1 ca-bundle=1" \
@@ -29,20 +49,23 @@ apk mkpkg --info name:openwrt-test-deps --info version:1-r0 --info "arch:$arch" 
 printf "aarch64_cortex-a53\n%s\n" "$arch" > /etc/apk/arch
 apk add --no-scripts --arch aarch64_cortex-a53 --allow-untrusted --repositories-file /dev/null /tmp/deps.apk /test/mihomo.apk'
 
-docker run --rm \
+  docker run --rm \
     --cap-add NET_ADMIN --device /dev/net/tun \
     --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 \
-    -v "$work/test:/test:ro" \
+    -v "${WORK_DIR}/test:/test:ro" \
     mihomo-native-test:local \
-    sh -c "$install_apk
+    sh -c "${install_apk}
 ip addr add 192.0.2.1/24 dev lo
 /test/native.test -test.v -test.timeout=90s"
 
-docker run --rm \
+  docker run --rm \
     --privileged --network none \
     --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 \
-    -v "$work/test:/test:ro" \
-    -v "$work/scripts:/scripts:ro" \
+    -v "${WORK_DIR}/test:/test:ro" \
+    -v "${WORK_DIR}/scripts:/scripts:ro" \
     mihomo-native-test:local \
-    sh -c "$install_apk
+    sh -c "${install_apk}
 python3 /scripts/capture.py"
+}
+
+main "$@"
