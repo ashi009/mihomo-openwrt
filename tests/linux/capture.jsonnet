@@ -1,6 +1,7 @@
 local mihomo = import 'config/lib/mihomo.libsonnet';
 
-local groupGoogleAI = mihomo.Group { name: 'GoogleAI', proxies: [mihomo.DIRECT, mihomo.REJECT, 'verify-host'] };
+local verifyHost = { name: 'verify-host', type: 'http', server: '127.0.0.1', port: 19081 };
+local groupGoogleAI = mihomo.Group { name: 'GoogleAI', proxies: [mihomo.DIRECT, mihomo.REJECT, verifyHost] };
 local capture = (mihomo.NativeCapture {
   directUdpDestinations: [{ prefix: '198.51.100.4/32', port: 8080 }],
 }).mihomo_;
@@ -25,7 +26,7 @@ mihomo.finalize(capture {
     'download.test': '198.51.100.6',
     'cn-ip.test': '198.51.100.3',
   },
-  proxies: [{ name: 'verify-host', type: 'http', server: '127.0.0.1', port: 19081 }],
+  proxies: [verifyHost],
   'proxy-groups': [groupGoogleAI],
   'rule-providers': {
     'cn-ip': { type: 'file', behavior: 'ipcidr', format: 'yaml', path: './cn-ip.yaml' },

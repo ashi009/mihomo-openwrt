@@ -11,11 +11,11 @@ local groupSelect = mihomo.Group { name: 'Select', proxies: [mihomo.DIRECT] };
 
 mihomo.finalize([
   groupSelect,
-  mihomo.Fallback { name: 'Fetch', proxies: [groupSelect.name, mihomo.DIRECT], testUrl: 'https://example.com/' },
-  mihomo.UrlTestGroup { name: 'Auto', providers: [sub.name], tolerance: 100 },
+  mihomo.FallbackGroup { name: 'Fetch', proxies: [groupSelect, mihomo.DIRECT], testUrl: 'https://example.com/' },
+  mihomo.UrlTestGroup { name: 'Auto', providers: [sub], tolerance: 100 },
   mihomo.SmartGroup {
     name: 'AI',
-    providers: [sub.name, extra.name],
+    providers: [sub, extra],
     lowPriorityProviders: [],
     policyPriority: '^🆘 :0.001',
     filter: 'v1',

@@ -40,6 +40,16 @@
          "proxy": "Fetch",
          "type": "http",
          "url": "https://example.com/sub"
+      },
+      "subCustom": {
+         "health-check": {
+            "enable": true,
+            "interval": 300,
+            "url": "https://www.gstatic.com/generate_204"
+         },
+         "interval": 3600,
+         "type": "http",
+         "url": "https://example.com/sub2"
       }
    },
    "rules": {
