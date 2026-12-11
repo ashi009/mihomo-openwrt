@@ -27,12 +27,11 @@ const (
 	hysteresisRelFraction = 0.15
 	stickyMaxDegradeRatio = 1.5
 
-	dialCreditMinInterval = 5 * time.Second
-	dialCreditAlpha       = 0.25
-
-	baseCooldown = 30 * time.Second
-	maxCooldown  = 300 * time.Second
-	panicWindow  = 15 * time.Second
+	baseCooldown     = 30 * time.Second
+	maxCooldown      = 300 * time.Second
+	panicWindow      = 15 * time.Second
+	firstByteWindow  = 60 * time.Second
+	firstByteMaxErrs = 2
 )
 
 // NodeRank matches the Zashboard /group/weights payload element shape while exposing
@@ -84,10 +83,11 @@ type NodeStats struct {
 	LastProbeNano int64     `json:"last_probe"`
 
 	// Runtime-only circuit-breaker state (not persisted across restarts).
-	consecFails    int
-	cooldownUntil  time.Time
-	cooldownSetAt  time.Time
-	lastDialCredit time.Time
+	consecFails          int
+	cooldownUntil        time.Time
+	cooldownSetAt        time.Time
+	consecFirstByteFails int
+	lastFirstByteFailAt  time.Time
 }
 
 type nodeMetrics struct {
@@ -224,16 +224,7 @@ func (e *Engine) Primary(proxies []ProxySnapshot) string {
 	return ""
 }
 
-// RecordNodeFailure applies a node-level reliability penalty and exponential cooldown
-// unless group-level Panic Guard detects simultaneous failures across >= half the group.
-func (e *Engine) RecordNodeFailure(node string, totalNodes int) {
-	if node == "" {
-		return
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	now := e.nowFn()
+func (e *Engine) panicGuardTrippedLocked(node string, totalNodes int, now time.Time) bool {
 	for name, ts := range e.recentFailNodes {
 		if now.Sub(ts) > panicWindow {
 			delete(e.recentFailNodes, name)
@@ -245,7 +236,31 @@ func (e *Engine) RecordNodeFailure(node string, totalNodes int) {
 	if threshold < 2 {
 		threshold = 2
 	}
-	if len(e.recentFailNodes) >= threshold {
+	return len(e.recentFailNodes) >= threshold
+}
+
+func (e *Engine) tripCooldownLocked(st *NodeStats, node string, now time.Time) {
+	st.consecFails++
+	shift := min(st.consecFails-1, 4)
+	backoff := min(baseCooldown<<shift, maxCooldown)
+	st.cooldownUntil = now.Add(backoff)
+	st.cooldownSetAt = now
+	if e.currentPrimary == node {
+		e.currentPrimary = ""
+	}
+}
+
+// RecordNodeFailure applies a node-level reliability penalty and exponential cooldown
+// unless group-level Panic Guard detects simultaneous failures across >= half the group.
+func (e *Engine) RecordNodeFailure(node string, totalNodes int) {
+	if node == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	if e.panicGuardTrippedLocked(node, totalNodes, now) {
 		return
 	}
 
@@ -253,19 +268,10 @@ func (e *Engine) RecordNodeFailure(node string, totalNodes int) {
 	decayStats(st, now)
 	st.BetaShort += 1.0
 	st.BetaLong += 1.0
-	st.consecFails++
-
-	shift := min(st.consecFails-1, 4)
-	backoff := min(baseCooldown<<shift, maxCooldown)
-	st.cooldownUntil = now.Add(backoff)
-	st.cooldownSetAt = now
-
-	if e.currentPrimary == node {
-		e.currentPrimary = ""
-	}
+	e.tripCooldownLocked(st, node, now)
 }
 
-// RecordDialSuccess clears runtime cooldown, credits rate-limited reliability, and pins host.
+// RecordDialSuccess clears runtime cooldown and pins host affinity.
 func (e *Engine) RecordDialSuccess(node, host string) {
 	if node == "" {
 		return
@@ -280,16 +286,58 @@ func (e *Engine) RecordDialSuccess(node, host string) {
 	st.consecFails = 0
 	st.cooldownUntil = time.Time{}
 
-	if st.lastDialCredit.IsZero() || now.Sub(st.lastDialCredit) >= dialCreditMinInterval {
-		decayStats(st, now)
-		st.AlphaShort += dialCreditAlpha
-		st.AlphaLong += dialCreditAlpha
-		st.lastDialCredit = now
-	}
-
 	if host != "" {
 		e.hosts.Pin(host, node, now)
 	}
+}
+
+// RecordFirstByteSuccess clears runtime failure streaks once payload bytes flow.
+func (e *Engine) RecordFirstByteSuccess(node string) {
+	if node == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	delete(e.recentFailNodes, node)
+	st, ok := e.stats[node]
+	if !ok {
+		return
+	}
+	st.consecFirstByteFails = 0
+	st.lastFirstByteFailAt = time.Time{}
+	st.consecFails = 0
+	st.cooldownUntil = time.Time{}
+}
+
+// RecordFirstByteFailure tracks consecutive first-byte transport errors within firstByteWindow
+// and triggers cooldown without poisoning long-term Beta reliability.
+func (e *Engine) RecordFirstByteFailure(node string, totalNodes int) bool {
+	if node == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	if e.panicGuardTrippedLocked(node, totalNodes, now) {
+		return false
+	}
+
+	st := e.getOrCreateStatsLocked(node, now)
+	if !st.lastFirstByteFailAt.IsZero() && now.Sub(st.lastFirstByteFailAt) > firstByteWindow {
+		st.consecFirstByteFails = 0
+	}
+	st.consecFirstByteFails++
+	st.lastFirstByteFailAt = now
+	if st.consecFirstByteFails < firstByteMaxErrs {
+		return false
+	}
+
+	st.consecFirstByteFails = 0
+	st.lastFirstByteFailAt = time.Time{}
+	e.tripCooldownLocked(st, node, now)
+	return true
 }
 
 // Rankings returns Zashboard-compatible node rankings with concise card labels and
@@ -353,6 +401,14 @@ func round4(v float64) float64 {
 	return math.Round(v*10000) / 10000
 }
 
+func clearRuntimeState(st *NodeStats) {
+	st.consecFails = 0
+	st.cooldownUntil = time.Time{}
+	st.cooldownSetAt = time.Time{}
+	st.consecFirstByteFails = 0
+	st.lastFirstByteFailAt = time.Time{}
+}
+
 // ExportStats returns deep copies of persisted NodeStats keyed by proxy name.
 func (e *Engine) ExportStats() map[string]*NodeStats {
 	e.mu.Lock()
@@ -361,10 +417,7 @@ func (e *Engine) ExportStats() map[string]*NodeStats {
 	out := make(map[string]*NodeStats, len(e.stats))
 	for name, st := range e.stats {
 		cp := *st
-		cp.consecFails = 0
-		cp.cooldownUntil = time.Time{}
-		cp.cooldownSetAt = time.Time{}
-		cp.lastDialCredit = time.Time{}
+		clearRuntimeState(&cp)
 		out[name] = &cp
 	}
 	return out
@@ -384,10 +437,7 @@ func (e *Engine) ImportStats(saved map[string]*NodeStats) {
 			continue
 		}
 		cp := *st
-		cp.consecFails = 0
-		cp.cooldownUntil = time.Time{}
-		cp.cooldownSetAt = time.Time{}
-		cp.lastDialCredit = time.Time{}
+		clearRuntimeState(&cp)
 		decayStats(&cp, now)
 		e.stats[name] = &cp
 	}

@@ -328,8 +328,10 @@ func TestHostStickinessLRUCapAndBypass(t *testing.T) {
 
 type mockSyscallConn struct {
 	N.ExtendedConn
-	readBuf bytes.Buffer
-	eofZero bool
+	readBuf          bytes.Buffer
+	eofZero          bool
+	readErr          error
+	closeWriteCalled bool
 }
 
 func (m *mockSyscallConn) Chains() C.Chain                  { return nil }
@@ -339,13 +341,23 @@ func (m *mockSyscallConn) RemoteDestination() string        { return "" }
 func (m *mockSyscallConn) SyscallConn() (syscall.RawConn, error) {
 	return nil, nil
 }
+func (m *mockSyscallConn) CloseWrite() error {
+	m.closeWriteCalled = true
+	return nil
+}
 func (m *mockSyscallConn) Read(b []byte) (int, error) {
+	if m.readErr != nil {
+		return 0, m.readErr
+	}
 	if m.eofZero {
 		return 0, io.EOF
 	}
 	return m.readBuf.Read(b)
 }
 func (m *mockSyscallConn) ReadBuffer(buffer *buf.Buffer) error {
+	if m.readErr != nil {
+		return m.readErr
+	}
 	if m.eofZero {
 		return io.EOF
 	}
@@ -393,20 +405,58 @@ func TestFirstReadCallbackConnPreservesUnwrapForSplice(t *testing.T) {
 		t.Fatalf("UnwrapReader after first read = %T, want raw *mockSyscallConn", r)
 	}
 
-	// 0-byte EOF on first ReadBuffer must report io.EOF.
+	// 0-byte io.EOF on first ReadBuffer is a clean close and must NOT fire failure callback.
 	rawEOF := &mockSyscallConn{
 		ExtendedConn: N.NewExtendedConn(left),
 		eofZero:      true,
 	}
-	var eofErr error
+	eofCalls := 0
 	wrappedEOF := NewFirstReadCallbackConn(rawEOF, func(err error) {
-		eofErr = err
+		eofCalls++
 	})
 	rb := buf.New()
 	defer rb.Release()
 	_ = wrappedEOF.ReadBuffer(rb)
-	if eofErr != io.EOF {
-		t.Fatalf("0-byte EOF first ReadBuffer callback err = %v, want io.EOF", eofErr)
+	if eofCalls != 0 {
+		t.Fatalf("0-byte EOF first ReadBuffer callback calls = %d, want 0", eofCalls)
+	}
+
+	// Local CloseWrite before peer error must also suppress callback.
+	rawClosed := &mockSyscallConn{
+		ExtendedConn: N.NewExtendedConn(left),
+		readErr:      syscall.ECONNRESET,
+	}
+	closedCalls := 0
+	wrappedClosed := NewFirstReadCallbackConn(rawClosed, func(err error) {
+		closedCalls++
+	})
+	if cw, ok := wrappedClosed.(interface{ CloseWrite() error }); !ok {
+		t.Fatalf("wrappedClosed missing CloseWrite")
+	} else if err := cw.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite err = %v", err)
+	}
+	if !rawClosed.closeWriteCalled {
+		t.Fatalf("expected CloseWrite to delegate to underlying conn")
+	}
+	_, _ = wrappedClosed.Read(b)
+	if closedCalls != 0 {
+		t.Fatalf("post-CloseWrite error callback calls = %d, want 0", closedCalls)
+	}
+
+	// Genuine first-byte transport error before local close must report the error.
+	rawReset := &mockSyscallConn{
+		ExtendedConn: N.NewExtendedConn(left),
+		readErr:      syscall.ECONNRESET,
+	}
+	resetCalls := 0
+	var resetErr error
+	wrappedReset := NewFirstReadCallbackConn(rawReset, func(err error) {
+		resetCalls++
+		resetErr = err
+	})
+	_, _ = wrappedReset.Read(b)
+	if resetCalls != 1 || resetErr != syscall.ECONNRESET {
+		t.Fatalf("transport error callback = (%d, %v), want (1, ECONNRESET)", resetCalls, resetErr)
 	}
 }
 
@@ -526,5 +576,77 @@ func TestRankingsFormatAndDebugFields(t *testing.T) {
 	}
 	if byName["us-down"].Rank != "down" || byName["us-down"].Alive {
 		t.Errorf("us-down = %+v, want Rank=down, Alive=false", byName["us-down"])
+	}
+}
+
+func TestFirstByteConsecutiveFailureThreshold(t *testing.T) {
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "JP",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxies := []ProxySnapshot{
+		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 100)},
+		{Name: "B", Alive: true, History: probeSeries(base, time.Minute, 120)},
+		{Name: "C", Alive: true, History: probeSeries(base, time.Minute, 150)},
+		{Name: "D", Alive: true, History: probeSeries(base, time.Minute, 200)},
+	}
+	now = base.Add(2 * time.Minute)
+	eng.Ingest(proxies)
+
+	rankOf := func(name string) NodeRank {
+		for _, r := range eng.Rankings(proxies) {
+			if r.Name == name {
+				return r
+			}
+		}
+		t.Fatalf("node %q missing from rankings", name)
+		return NodeRank{}
+	}
+	relBefore := rankOf("A").Reliability
+
+	// Single first-byte error must not trip cooldown or reduce Beta reliability.
+	if eng.RecordFirstByteFailure("A", len(proxies)) {
+		t.Fatalf("single first-byte failure unexpectedly tripped cooldown")
+	}
+	if r := rankOf("A"); r.CooldownSec != 0 || r.Reliability != relBefore {
+		t.Fatalf("after 1st error: %+v, want CooldownSec=0 Reliability=%v", r, relBefore)
+	}
+
+	// An error after >60s resets the window and still must not trip cooldown.
+	now = now.Add(61 * time.Second)
+	if eng.RecordFirstByteFailure("A", len(proxies)) {
+		t.Fatalf("error outside 60s window unexpectedly tripped cooldown")
+	}
+
+	// A 2nd consecutive error within 60s trips cooldown without poisoning Beta reliability.
+	now = now.Add(10 * time.Second)
+	if !eng.RecordFirstByteFailure("A", len(proxies)) {
+		t.Fatalf("expected 2nd first-byte failure within 60s to trip cooldown")
+	}
+	if r := rankOf("A"); r.Rank != "CD30s" || r.CooldownSec != 30 {
+		t.Fatalf("after 2nd error: %+v, want Rank=CD30s CooldownSec=30", r)
+	}
+	if got := eng.stats["A"].BetaShort; got != 0 {
+		t.Fatalf("BetaShort after first-byte cooldown = %v, want 0", got)
+	}
+
+	// First-byte success clears cooldown and streak.
+	eng.RecordFirstByteSuccess("A")
+	if r := rankOf("A"); r.CooldownSec != 0 || r.Rank == "CD30s" {
+		t.Fatalf("after RecordFirstByteSuccess: %+v, want CooldownSec=0", r)
+	}
+	if eng.RecordFirstByteFailure("A", len(proxies)) {
+		t.Fatalf("error immediately after RecordFirstByteSuccess should not trip cooldown")
+	}
+	eng.RecordFirstByteSuccess("A")
+	now = now.Add(5 * time.Second)
+	if eng.RecordFirstByteFailure("A", len(proxies)) {
+		t.Fatalf("RecordFirstByteSuccess should have reset first-byte streak")
 	}
 }

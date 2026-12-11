@@ -1,6 +1,9 @@
 package smart
 
 import (
+	"errors"
+	"io"
+	"net"
 	"sync/atomic"
 
 	"github.com/metacubex/mihomo/common/buf"
@@ -12,6 +15,7 @@ type firstReadCallbackConn struct {
 	C.Conn
 	onFirstRead func(err error)
 	done        atomic.Bool
+	localClosed atomic.Bool
 }
 
 // NewFirstReadCallbackConn wraps c to observe the first read result once, then marks itself
@@ -28,10 +32,26 @@ func (c *firstReadCallbackConn) notify(readBytes int, err error) {
 		return
 	}
 	if readBytes == 0 && err != nil {
+		if c.localClosed.Load() || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+			return
+		}
 		c.onFirstRead(err)
 		return
 	}
 	c.onFirstRead(nil)
+}
+
+func (c *firstReadCallbackConn) Close() error {
+	c.localClosed.Store(true)
+	return c.Conn.Close()
+}
+
+func (c *firstReadCallbackConn) CloseWrite() error {
+	c.localClosed.Store(true)
+	if wc, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return wc.CloseWrite()
+	}
+	return c.Conn.Close()
 }
 
 func (c *firstReadCallbackConn) Read(b []byte) (int, error) {

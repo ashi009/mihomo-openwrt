@@ -6,13 +6,13 @@ Subject: [PATCH] feat(smart): replace fork smart with native SRE smart group
 
 ---
  adapter/outboundgroup/parser.go |   7 +
- adapter/outboundgroup/smart.go  | 353 ++++++++++++++++++++++++++++++++
+ adapter/outboundgroup/smart.go  | 357 ++++++++++++++++++++++++++++++++
  adapter/outboundgroup/util.go   |   2 +
  constant/adapters.go            |   4 +
  hub/executor/executor.go        |  14 ++
  hub/route/cache.go              |  22 ++
  hub/route/groups.go             |  31 +++
- 7 files changed, 433 insertions(+)
+ 7 files changed, 437 insertions(+)
  create mode 100644 adapter/outboundgroup/smart.go
 
 diff --git a/adapter/outboundgroup/parser.go b/adapter/outboundgroup/parser.go
@@ -38,7 +38,7 @@ new file mode 100644
 index 0000000..4a641e6
 --- /dev/null
 +++ b/adapter/outboundgroup/smart.go
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,357 @@
 +package outboundgroup
 +
 +import (
@@ -164,15 +164,19 @@ index 0000000..4a641e6
 +			if writeErr == nil {
 +				s.onDialSuccess()
 +			} else if !errors.Is(writeErr, net.ErrClosed) {
-+				s.engine.RecordNodeFailure(p.Name(), totalNodes)
-+				s.onDialFailed(p.Type(), writeErr, s.healthCheck)
++				if s.engine.RecordFirstByteFailure(p.Name(), totalNodes) {
++					s.onDialFailed(p.Type(), writeErr, s.healthCheck)
++				}
 +			}
 +		})
 +	}
 +
 +	return smart.NewFirstReadCallbackConn(c, func(readErr error) {
-+		if readErr != nil && !errors.Is(readErr, net.ErrClosed) {
-+			s.engine.RecordNodeFailure(p.Name(), totalNodes)
++		if readErr == nil {
++			s.engine.RecordFirstByteSuccess(p.Name())
++			return
++		}
++		if s.engine.RecordFirstByteFailure(p.Name(), totalNodes) {
 +			s.onDialFailed(p.Type(), readErr, s.healthCheck)
 +		}
 +	})
