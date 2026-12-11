@@ -256,21 +256,29 @@ def check_dns_capture():
     check('CN IP overrides learned capture','198.51.100.3',80,expected='echo')
     check('CN IP alone cannot exempt rejected UDP','198.51.100.3',8080,True,'refused')
     check('DNS bypass exempts rejected UDP',download,8080,True,'echo')
-    check('destination exception precedes UDP rejection','198.51.100.4',8080,True,'echo')
-    check('destination exception is port scoped','198.51.100.4',80,True)
-    check('destination exception is UDP only','198.51.100.4',8080)
-    check('CN domain bypasses MATCH REJECT',download,80,expected='echo')
-    check('GoogleAI DIRECT forwards real IP',ai,9443,expected='echo')
-    select('REJECT')
-    check('GoogleAI REJECT captures nonstandard TCP',ai,9443)
-    check('GoogleAI REJECT captures nonstandard UDP',ai,9443,True)
-    check('learned IP preserves QUIC exception',ai,443,True,'echo')
-    # Hosts answers have a 10s TTL. Refresh just one entry, then cross the
-    # original deadline to distinguish renewal from an idempotent set add.
-    time.sleep(5)
-    resolve('ai.test',ai)
-    time.sleep(5)
-    check('expired domain reverts to port fallback',download,80)
+    direct_udp = sp.Popen(['ip','netns','exec','client','python3',__file__,'flow',download,'8080','1','-'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+    try:
+        direct_udp.stdin.write('probe\n');direct_udp.stdin.flush();assert direct_udp.stdout.readline().strip()=='echo'
+        check('destination exception precedes UDP rejection','198.51.100.4',8080,True,'echo')
+        check('destination exception is port scoped','198.51.100.4',80,True)
+        check('destination exception is UDP only','198.51.100.4',8080)
+        check('CN domain bypasses MATCH REJECT',download,80,expected='echo')
+        check('GoogleAI DIRECT forwards real IP',ai,9443,expected='echo')
+        select('REJECT')
+        check('GoogleAI REJECT captures nonstandard TCP',ai,9443)
+        check('GoogleAI REJECT captures nonstandard UDP',ai,9443,True)
+        check('learned IP preserves QUIC exception',ai,443,True,'echo')
+        # Hosts answers have a 10s TTL. Refresh just one entry, then cross the
+        # original deadline to distinguish renewal from an idempotent set add.
+        time.sleep(5)
+        resolve('ai.test',ai)
+        time.sleep(5)
+        check('expired domain reverts to port fallback',download,80)
+        direct_udp.stdin.write('probe\n');direct_udp.stdin.flush();assert direct_udp.stdout.readline().strip()=='echo'
+        print('PASS established direct UDP survives DNS bypass expiry', flush=True)
+        check('expired domain rejects new UDP on rejected port', download, 8080, True, 'refused')
+    finally:
+        direct_udp.terminate();direct_udp.wait()
     check('renewed DNS capture survives initial TTL',ai,9443)
     time.sleep(5)
     check('expired capture reverts to port fallback',ai,9443,expected='echo')
