@@ -348,6 +348,41 @@ local renderRule(r) =
     assert isTargetRef(r.to) : 'routing.to must be a group object or mihomo.DIRECT/REJECT';
     'RULE-SET,%s,%s' % [r.set, refName(r.to)];
 
+local applyRuntime(base, capture, tailnet) =
+  local baseRaw = if std.objectHasAll(base, 'mihomo_') then nonNull(base.mihomo_) else base;
+  local captureRaw = if capture != null then nonNull(capture.mihomo_) else {};
+  local tailnetRaw = if tailnet != null then nonNull(tailnet.mihomo_) else {};
+  local captureGeneral = {
+    [k]: captureRaw[k]
+    for k in std.objectFields(captureRaw)
+    if k != 'dns' && k != 'sniffer' && k != 'tun'
+  };
+  local baseDns = nonNull(std.get(baseRaw, 'dns', {}));
+  local mergedDnsBase = baseDns + (if capture != null then nonNull(captureRaw.dns) else {});
+  local mergedDns = mergedDnsBase + (
+    if tailnet != null then {
+      'fake-ip-filter': std.set(std.get(mergedDnsBase, 'fake-ip-filter', []) + tailnetRaw.dns['fake-ip-filter']),
+      'nameserver-policy': std.get(mergedDnsBase, 'nameserver-policy', {}) + tailnetRaw.dns['nameserver-policy'],
+    } else {}
+  );
+  local baseSniffer = std.get(baseRaw, 'sniffer');
+  local mergedSniffer =
+    if capture != null then nonNull(captureRaw.sniffer) + (
+      if baseSniffer != null && std.get(baseSniffer, 'skip-domain') != null then
+        { 'skip-domain': baseSniffer['skip-domain'] }
+      else {}
+    )
+    else baseSniffer;
+  local mergedTun =
+    if capture != null then nonNull(captureRaw.tun)
+    else std.get(baseRaw, 'tun');
+  baseRaw + captureGeneral + {
+    [if tailnet != null then 'tailnet']: tailnetRaw.tailnet,
+    [if std.length(mergedDns) > 0 then 'dns']: mergedDns,
+    [if mergedTun != null then 'tun']: mergedTun,
+    [if mergedSniffer != null then 'sniffer']: mergedSniffer,
+  };
+
 local Config = {
   local vars = self,
 
@@ -405,71 +440,40 @@ local Config = {
   ]) : 'routing references an unknown target group not in Config.groups',
   assert vars.capture == null || std.all([std.objectHas(vars.ruleSets, s) for s in vars.capture.routeExcludeSets]) : 'NativeCapture.routeExcludeSets references an unknown rule-set',
 
-  local captureRaw = if vars.capture != null then vars.capture.mihomo_ else {},
-  local tailnetRaw = if vars.tailnet != null then vars.tailnet.mihomo_ else {},
-
-  local captureGeneral = {
-    [k]: captureRaw[k]
-    for k in std.objectFields(captureRaw)
-    if k != 'dns' && k != 'sniffer' && k != 'tun' && captureRaw[k] != null
-  },
-
   local basePolicy =
     { '+.ts.net': vars.tsNetResolver } +
     (if vars.remoteNameservers != null then { 'rule-set:cn-domain': vars.domesticNameservers } else {}) +
-    (if vars.lanNameservers != null then { '+.lan': vars.lanNameservers } else {}) +
-    (if vars.tailnet != null then tailnetRaw.dns['nameserver-policy'] else {}),
+    (if vars.lanNameservers != null then { '+.lan': vars.lanNameservers } else {}),
 
-  local baseDns = {
-    enable: true,
-    ipv6: true,
-    'enhanced-mode': 'fake-ip',
-    'fake-ip-filter': vars.fakeIpBypassDomains,
-    'default-nameserver': vars.bootstrapNameservers,
-    nameserver: if vars.remoteNameservers != null then vars.remoteNameservers else vars.domesticNameservers,
-    'proxy-server-nameserver': if vars.remoteNameservers != null then vars.domesticNameservers else null,
-    'nameserver-policy': basePolicy,
-  },
-  local mergedDnsBase = nonNull(baseDns) + (if vars.capture != null then nonNull(captureRaw.dns) else {}),
-  local mergedDns = configApi.DNS + mergedDnsBase + (
-    if vars.tailnet != null then {
-      'fake-ip-filter': std.set(std.get(mergedDnsBase, 'fake-ip-filter', []) + tailnetRaw.dns['fake-ip-filter']),
-      'nameserver-policy': std.get(mergedDnsBase, 'nameserver-policy', {}) + tailnetRaw.dns['nameserver-policy'],
-    } else {}
-  ),
-
-  local clientSniffer = configApi.Sniffer {
-    enable: true,
-    'parse-pure-ip': true,
-    sniff: {
-      HTTP: configApi.SniffProtocol { ports: [80, '8080-8880'], 'override-destination': true },
-      TLS: configApi.SniffProtocol { ports: [443, 8443], 'override-destination': true },
-      QUIC: configApi.SniffProtocol { ports: [443, 8443] },
-    },
-    'skip-domain': if std.length(vars.skipSniffDomains) > 0 then vars.skipSniffDomains else null,
-  },
-  local mergedSniffer =
-    if vars.capture != null then nonNull(captureRaw.sniffer) + (
-      if std.length(vars.skipSniffDomains) > 0 then { 'skip-domain': vars.skipSniffDomains } else {}
-    )
-    else clientSniffer,
-
-  local mergedTun =
-    if vars.capture != null then captureRaw.tun
-    else if vars.excludeTunCidrs != null then configApi.Tun { 'route-exclude-address': vars.excludeTunCidrs }
-    else null,
-
-  mihomo_:: configApi.Config {
+  local baseConfig = configApi.Config {
     mode: vars.mode,
     'log-level': vars.logLevel,
     'external-controller': vars.apiAddress,
     'mixed-port': vars.localProxyPort,
     'allow-lan': if vars.localProxyPort != null then true else null,
-  } + captureGeneral {
-    tailnet: if vars.tailnet != null then tailnetRaw.tailnet else null,
-    dns: mergedDns,
-    tun: mergedTun,
-    sniffer: configApi.Sniffer + mergedSniffer,
+    dns: configApi.DNS {
+      enable: true,
+      ipv6: true,
+      'enhanced-mode': 'fake-ip',
+      'fake-ip-filter': vars.fakeIpBypassDomains,
+      'default-nameserver': vars.bootstrapNameservers,
+      nameserver: if vars.remoteNameservers != null then vars.remoteNameservers else vars.domesticNameservers,
+      'proxy-server-nameserver': if vars.remoteNameservers != null then vars.domesticNameservers else null,
+      'nameserver-policy': basePolicy,
+    },
+    tun: if vars.excludeTunCidrs != null then configApi.Tun {
+      'route-exclude-address': vars.excludeTunCidrs,
+    } else null,
+    sniffer: configApi.Sniffer {
+      enable: true,
+      'parse-pure-ip': true,
+      sniff: {
+        HTTP: configApi.SniffProtocol { ports: [80, '8080-8880'], 'override-destination': true },
+        TLS: configApi.SniffProtocol { ports: [443, 8443], 'override-destination': true },
+        QUIC: configApi.SniffProtocol { ports: [443, 8443] },
+      },
+      'skip-domain': if std.length(vars.skipSniffDomains) > 0 then vars.skipSniffDomains else null,
+    },
     'proxy-providers': if std.length(vars.providers) > 0 then {
       [p.name]: p
       for p in vars.providers
@@ -481,6 +485,19 @@ local Config = {
     } else null,
     rules: if std.length(vars.routing) > 0 then [renderRule(r) for r in vars.routing] else null,
   },
+
+  mihomo_:: applyRuntime(nonNull(baseConfig), vars.capture, vars.tailnet),
+};
+
+local Overlay = {
+  local vars = self,
+
+  base: {},
+  capture: null,
+  tailnet: null,
+  override: {},
+
+  mihomo_:: applyRuntime(vars.base, vars.capture, vars.tailnet) + vars.override,
 };
 
 local manifestYaml(a) = std.manifestYamlDoc(
@@ -506,6 +523,7 @@ local manifestYaml(a) = std.manifestYamlDoc(
   Tailnet:: Tailnet,
   NativeCapture:: NativeCapture,
   Config:: Config,
+  Overlay:: Overlay,
 
   finalize:: finalize,
   manifestYaml:: manifestYaml,
