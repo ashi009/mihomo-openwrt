@@ -1,9 +1,44 @@
-#!/bin/sh
-set -eu
-repo=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-package=${1:?usage: package.sh APK_FILE}
-package=$(CDPATH= cd -- "$(dirname "$package")" && pwd)/$(basename "$package")
-docker run --rm -i --cap-add NET_ADMIN --device /dev/net/tun --network none -v "$package:/candidate.apk:ro" -v "$repo:/repo:ro" \
+#!/bin/bash
+#
+# Verifies OpenWrt APK install, upgrade hooks, stopped-service preservation, and removal.
+
+set -euo pipefail
+
+WORK_DIR=""
+
+abs_path() {
+  local target=$1
+  echo "$(CDPATH= cd -- "$(dirname "${target}")" && pwd)/$(basename "${target}")"
+}
+
+cleanup() {
+  if [[ -z "${TEST_TMPDIR:-}" && -n "${WORK_DIR}" ]]; then
+    rm -rf "${WORK_DIR}"
+  fi
+}
+
+main() {
+  local repo
+  repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+  local package=${1:?usage: package_test.sh APK_FILE [INIT_SCRIPT] [DOCKERFILE]}
+  local init_script=${2:-${repo}/openwrt/mihomo.init}
+  local dockerfile=${3:-${repo}/tests/linux/Dockerfile}
+
+  package=$(abs_path "${package}")
+  init_script=$(abs_path "${init_script}")
+  dockerfile=$(abs_path "${dockerfile}")
+
+  WORK_DIR=${TEST_TMPDIR:-$(mktemp -d)}
+  trap cleanup EXIT
+
+  mkdir -p "${WORK_DIR}/docker"
+  cp "${dockerfile}" "${WORK_DIR}/docker/Dockerfile"
+  flock /tmp/mihomo-native-test-docker.lock \
+    docker build -q -t mihomo-native-test:local "${WORK_DIR}/docker" >/dev/null
+
+  docker run --rm -i --cap-add NET_ADMIN --device /dev/net/tun --network none \
+    -v "${package}:/candidate.apk:ro" \
+    -v "${init_script}:/repo-init:ro" \
     mihomo-native-test:local sh -s <<'SH'
 set -eu
 mkdir -p /etc/init.d /etc/mihomo/tailnet
@@ -17,7 +52,7 @@ case "$2" in
     disable) echo disable >> /tmp/service-events; rm -f /tmp/service-enabled ;;
 esac
 RC
-cp /repo/openwrt/mihomo.init /etc/init.d/mihomo
+cp /repo-init /etc/init.d/mihomo
 chmod 755 /etc/init.d/mihomo
 printf 'config defaults\n option input ACCEPT\n option output ACCEPT\n option forward REJECT\nconfig zone lan\n option name lan\n option device br-lan\n' > /etc/config/firewall
 printf 'config interface lan\n option device br-lan\n' > /etc/config/network
@@ -36,11 +71,12 @@ printf 'stop\nenable\nstart\n' > /tmp/expected-events
 cmp /tmp/service-events /tmp/expected-events
 sha256sum -c /tmp/state.sha256
 apk info --who-owns /usr/bin/mihomo
+test "$(stat -c '%U:%G' /usr/bin/mihomo)" = "root:root"
 test -e /sys/class/net/mihomo0/tun_flags
 
 apk del --no-network --repositories-file /dev/null mihomo-native
 mkdir -p /tmp/old/etc/init.d
-cp /repo/openwrt/mihomo.init /tmp/old/etc/init.d/mihomo
+cp /repo-init /tmp/old/etc/init.d/mihomo
 chmod 755 /tmp/old/etc/init.d/mihomo
 apk mkpkg --info name:mihomo-native --info version:0-r0 --info arch:aarch64_cortex-a53 \
     --files /tmp/old --output /tmp/old.apk
@@ -66,3 +102,6 @@ test ! -e /tmp/service-enabled
 sha256sum -c /tmp/state.sha256
 printf 'PASS APK install, upgrade hooks, stopped-service preservation and removal\n'
 SH
+}
+
+main "$@"

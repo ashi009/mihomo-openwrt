@@ -280,7 +280,7 @@ func TestNativeSubnetAndMagicDNS(t *testing.T) {
 		}
 		allowControl.Store(false)
 		defer allowControl.Store(true)
-		cmd := exec.Command("/test/mihomo", "-service", "-d", home, "-f", file)
+		cmd := exec.Command("/usr/bin/mihomo", "-service", "-d", home, "-f", file)
 		var logs bytes.Buffer
 		cmd.Stdout = &logs
 		cmd.Stderr = &logs
@@ -358,7 +358,7 @@ func TestNativeSubnetAndMagicDNS(t *testing.T) {
 		cmd.Wait()
 		stopped = true
 		for i := 0; i < 2; i++ {
-			out, err := exec.Command("/test/mihomo", "-cleanup", "-d", home, "-f", file).CombinedOutput()
+			out, err := exec.Command("/usr/bin/mihomo", "-cleanup", "-d", home, "-f", file).CombinedOutput()
 			if err != nil {
 				t.Fatalf("crash cleanup: %v %s", err, out)
 			}
@@ -372,7 +372,7 @@ func TestNativeSubnetAndMagicDNS(t *testing.T) {
 				t.Fatalf("stale tailnet rule: %s", rules)
 			}
 		}
-		cmd = exec.Command("/test/mihomo", "-service", "-d", home, "-f", file)
+		cmd = exec.Command("/usr/bin/mihomo", "-service", "-d", home, "-f", file)
 		cmd.Stdout, cmd.Stderr = &logs, &logs
 		if err = cmd.Start(); err != nil {
 			t.Fatal(err)

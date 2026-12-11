@@ -1,0 +1,47 @@
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_to_json")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+exports_files(
+    ["Dockerfile"],
+    visibility = ["//openwrt:__pkg__"],
+)
+
+jsonnet_to_json(
+    name = "config_json",
+    src = "config.jsonnet",
+    outs = ["config.json"],
+    visibility = ["//visibility:public"],
+    deps = ["//config:lib"],
+)
+
+jsonnet_to_json(
+    name = "capture_json",
+    src = "capture.jsonnet",
+    outs = ["capture.json"],
+    visibility = ["//visibility:public"],
+    deps = ["//config:lib"],
+)
+
+sh_test(
+    name = "docker_integration_test",
+    size = "enormous",
+    srcs = ["docker_test.sh"],
+    args = [
+        "$(location //openwrt:mihomo_apk_arm64)",
+        "$(location //native/component/tailnet:tailnet_test)",
+        "$(location :config_json)",
+        "$(location :capture_json)",
+        "$(location capture.py)",
+        "$(location Dockerfile)",
+    ],
+    data = [
+        ":capture_json",
+        ":config_json",
+        "Dockerfile",
+        "capture.py",
+        "//native/component/tailnet:tailnet_test",
+        "//openwrt:mihomo_apk_arm64",
+    ],
+    tags = ["local"],
+    target_compatible_with = ["@platforms//os:linux"],
+)

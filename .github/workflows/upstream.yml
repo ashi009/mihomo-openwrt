@@ -74,7 +74,7 @@ jobs:
     needs: propose
     if: needs.propose.outputs.sha != ''
     permissions:
-      contents: read
+      contents: write
     uses: ./.github/workflows/native.yml
     with:
       ref: ${{ needs.propose.outputs.sha }}
