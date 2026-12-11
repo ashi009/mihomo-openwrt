@@ -2,9 +2,9 @@ local mihomo = import 'config/lib/mihomo.libsonnet';
 
 local verifyHost = { name: 'verify-host', type: 'http', server: '127.0.0.1', port: 19081 };
 local groupGoogleAI = mihomo.Group { name: 'GoogleAI', proxies: [mihomo.DIRECT, mihomo.REJECT, verifyHost] };
-local capture = (mihomo.NativeCapture {
+local capture = mihomo.finalize(mihomo.NativeCapture {
   directUdpDestinations: [{ prefix: '198.51.100.4/32', port: 8080 }],
-}).mihomo_;
+});
 
 mihomo.finalize(capture {
   'external-controller': '0.0.0.0:19090',
