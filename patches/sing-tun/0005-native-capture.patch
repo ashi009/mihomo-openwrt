@@ -282,7 +282,7 @@ new file mode 100644
 index 0000000..1111111
 --- /dev/null
 +++ b/capture_policy_linux.go
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,273 @@
 +//go:build linux
 +
 +package tun
@@ -328,15 +328,8 @@ index 0000000..1111111
 +	port := func(n uint16) []expr.Any {
 +		return []expr.Any{&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(n)}}
 +	}
-+	policy := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_select"})
-+	if p.PackageManagedTun(r.tunOptions.Name) {
-+		// The same classifier decides which packets may leave by ordinary
-+		// forwarding when the TUN route or its policy rule disappears.
-+		guard := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_guard", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityMangle, Type: nftables.ChainTypeFilter})
-+		add(guard, meta(expr.MetaKeyOIFNAME, nftablesIfname(r.tunOptions.Name), false), bypass)
-+		// Let already-established direct TCP flows finish even after short
-+		// @dns4_direct DNS TTLs expire; new TCP SYNs and UDP stay fail-closed.
-+		establishedTCP := append(proto(unix.IPPROTO_TCP),
++	ctEstablished := func() []expr.Any {
++		return []expr.Any{
 +			&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
 +			&expr.Bitwise{
 +				SourceRegister: 1,
@@ -350,8 +343,29 @@ index 0000000..1111111
 +				Register: 1,
 +				Data:     binaryutil.NativeEndian.PutUint32(0),
 +			},
++		}
++	}
++	ctEstablishedDirectUDP := func() []expr.Any {
++		return append(ctEstablished(),
++			&expr.Ct{Register: 1, Key: expr.CtKeyMARK},
++			&expr.Cmp{
++				Op:       expr.CmpOpNeq,
++				Register: 1,
++				Data:     binaryutil.NativeEndian.PutUint32(r.tunOptions.AutoRedirectInputMark),
++			},
 +		)
-+		add(guard, establishedTCP, bypass)
++	}
++	policy := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_select"})
++	if p.PackageManagedTun(r.tunOptions.Name) {
++		// The same classifier decides which packets may leave by ordinary
++		// forwarding when the TUN route or its policy rule disappears.
++		guard := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_guard", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityMangle, Type: nftables.ChainTypeFilter})
++		add(guard, meta(expr.MetaKeyOIFNAME, nftablesIfname(r.tunOptions.Name), false), bypass)
++		// Let already-established direct TCP and UDP flows finish even after short
++		// @dns4_direct DNS TTLs expire; new flows and captured UDP (marked with
++		// AutoRedirectInputMark) stay fail-closed.
++		add(guard, append(proto(unix.IPPROTO_TCP), ctEstablished()...), bypass)
++		add(guard, append(proto(unix.IPPROTO_UDP), ctEstablishedDirectUDP()...), bypass)
 +		r.captureExclusions(nft, table, guard)
 +		add(guard, nil, &expr.Verdict{Kind: expr.VerdictDrop})
 +	}
@@ -362,6 +376,7 @@ index 0000000..1111111
 +	if len(p.UDPRejectOutsideDNSBypass) > 0 {
 +		reject = nft.AddChain(&nftables.Chain{Table: table, Name: "capture_udp_reject", Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityMangle - 1), Type: nftables.ChainTypeFilter})
 +		add(reject, meta(expr.MetaKeyL4PROTO, []byte{unix.IPPROTO_UDP}, true), bypass)
++		add(reject, ctEstablishedDirectUDP(), bypass)
 +		scoped = append(scoped, reject)
 +		data = append(data, reject)
 +	}
