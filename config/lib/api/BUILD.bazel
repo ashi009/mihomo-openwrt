@@ -29,7 +29,7 @@ SCHEMAS = {
 [jsonnet_library(
     name = name,
     srcs = ["%s.libsonnet" % name],
-    visibility = ["//config/lib:__pkg__"],
+    visibility = ["//visibility:public"],
 ) for name in SCHEMAS]
 
 [diff_test(

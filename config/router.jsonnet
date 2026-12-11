@@ -5,7 +5,7 @@ function(base, lanInterfaces=['br-lan'], stateDir='tailnet', authKeyFile='')
   local hasCN = std.objectHas(std.get(base, 'rule-providers', {}), 'cn-domain');
   local cp = (mihomo.NativeCapture {
     lanInterfaces: lanInterfaces,
-    dnsBypassDomainSet: if hasCN then 'cn-domain' else null,
+    bypassCnDomains: if hasCN then 'cn-domain' else null,
   }).mihomo_;
   local tn = (mihomo.Tailnet {
     stateDir: stateDir,

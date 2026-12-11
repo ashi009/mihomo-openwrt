@@ -1,8 +1,9 @@
-// Declarative Mihomo configuration library modeled after xrc-depot's k8s.libsonnet.
-// High-level prototypes expose camelCase fields via `local vars = self;` and
-// project onto generated Go schema objects in `mihomo_::`. Kebab-case wire keys
-// remain strictly inside `mihomo_::`; `finalize` recursively expands `mihomo_`
-// and drops `null` / empty `{}` (preserving explicit `[]`).
+// Intent-oriented Mihomo configuration library modeled after xrc-depot's k8s.libsonnet.
+// Prototypes expose high-level routing/capture intent via `local vars = self;`
+// and project onto generated Go schema structs in `mihomo_::`; `finalize`
+// recursively expands `mihomo_` and drops `null` / empty `{}` (preserving
+// explicit `[]`). Callers needing raw wire structs (proxies, low-level test
+// fixtures) import `config/lib/api/*.libsonnet` directly.
 local configApi = import 'config/lib/api/config.libsonnet';
 local proxyApi = import 'config/lib/api/proxy.libsonnet';
 local ruleApi = import 'config/lib/api/rule.libsonnet';
@@ -52,7 +53,6 @@ local Group = {
   name: error "'name' is required",
   proxies: [],
   providers: [],
-  includeAll: false,
   excludeType: null,
   filter: null,
 
@@ -64,7 +64,6 @@ local Group = {
     type: 'select',
     proxies: if std.length(vars.proxies) > 0 then vars.proxies else null,
     use: if std.length(vars.providers) > 0 then vars.providers else null,
-    'include-all': if vars.includeAll then true else null,
     'exclude-type': vars.excludeType,
     filter: vars.filter,
   },
@@ -74,14 +73,12 @@ local Fallback = Group {
   local vars = self,
 
   testUrl: healthCheckUrl,
-  interval: checkInterval,
-  lazy: false,
 
   mihomo_:: super.mihomo_ {
     type: 'fallback',
     url: vars.testUrl,
-    interval: vars.interval,
-    lazy: vars.lazy,
+    interval: checkInterval,
+    lazy: false,
   },
 };
 
@@ -90,14 +87,12 @@ local UrlTestGroup = Group {
 
   excludeType: 'direct',
   tolerance: 50,
-  testUrl: healthCheckUrl,
-  interval: checkInterval,
 
   mihomo_:: super.mihomo_ {
     type: 'url-test',
     tolerance: vars.tolerance,
-    url: vars.testUrl,
-    interval: vars.interval,
+    url: healthCheckUrl,
+    interval: checkInterval,
   },
 };
 
@@ -107,8 +102,6 @@ local SmartGroup = Group {
   excludeType: 'direct',
   lowPriorityProviders: [],
   policyPriority: error "'policyPriority' is required",
-  testUrl: healthCheckUrl,
-  interval: checkInterval,
 
   assert std.all([std.isString(p) for p in vars.lowPriorityProviders]) : 'SmartGroup.lowPriorityProviders must contain string names',
   local allProviders = vars.providers + vars.lowPriorityProviders,
@@ -116,8 +109,8 @@ local SmartGroup = Group {
     type: 'smart',
     use: if std.length(allProviders) > 0 then allProviders else null,
     'policy-priority': vars.policyPriority,
-    url: vars.testUrl,
-    interval: vars.interval,
+    url: healthCheckUrl,
+    interval: checkInterval,
   },
 };
 
@@ -127,11 +120,6 @@ local Subscription = {
   name: error "'name' is required",
   url: error "'url' is required",
   proxy: null,
-  interval: refreshInterval,
-  excludeFilter: '剩余|到期|套餐|流量|时间|官网|产品|充值',
-  healthCheckUrl: healthCheckUrl,
-  checkInterval: checkInterval,
-  proxyNameOverrides: [{ pattern: '(\\d+(?:\\.\\d+)?)(X|倍率)', target: '$1x' }],
 
   assert vars.proxy == null || std.isString(vars.proxy) : 'Subscription.proxy must be a string name',
 
@@ -139,19 +127,21 @@ local Subscription = {
     type: 'http',
     url: vars.url,
     proxy: vars.proxy,
-    interval: vars.interval,
-    'exclude-filter': vars.excludeFilter,
+    interval: refreshInterval,
+    'exclude-filter': '剩余|到期|套餐|流量|时间|官网|产品|充值',
     'health-check': proxyApi.HealthCheck {
       enable: true,
-      url: vars.healthCheckUrl,
-      interval: vars.checkInterval,
+      url: healthCheckUrl,
+      interval: checkInterval,
     },
-    override: if std.length(vars.proxyNameOverrides) > 0 then proxyApi.Override {
+    override: proxyApi.Override {
       'proxy-name': [
-        proxyApi.OverrideProxyName { pattern: o.pattern, target: o.target }
-        for o in vars.proxyNameOverrides
+        proxyApi.OverrideProxyName {
+          pattern: '(\\d+(?:\\.\\d+)?)(X|倍率)',
+          target: '$1x',
+        },
       ],
-    } else null,
+    },
   },
 };
 
@@ -161,9 +151,6 @@ local InlineProvider = {
   name: error "'name' is required",
   nodes: [],
   prefix: null,
-  healthCheckUrl: healthCheckUrl,
-  checkInterval: checkInterval,
-  lazy: true,
 
   assert std.length(vars.nodes) > 0 : 'inline provider ' + vars.name + ': add at least one proxy',
   mihomo_:: proxyApi.ProxyProvider {
@@ -171,9 +158,9 @@ local InlineProvider = {
     payload: vars.nodes,
     'health-check': proxyApi.HealthCheck {
       enable: true,
-      url: vars.healthCheckUrl,
-      interval: vars.checkInterval,
-      lazy: vars.lazy,
+      url: healthCheckUrl,
+      interval: checkInterval,
+      lazy: true,
     },
     override: if vars.prefix != null then proxyApi.Override {
       'additional-prefix': vars.prefix,
@@ -187,12 +174,11 @@ local RuleSet = {
   url: error "'url' is required",
   behavior: 'classical',
   format: 'text',
-  interval: refreshInterval,
 
   mihomo_:: ruleApi.RuleProvider {
     type: 'http',
     url: vars.url,
-    interval: vars.interval,
+    interval: refreshInterval,
     behavior: vars.behavior,
     format: vars.format,
   },
@@ -221,256 +207,34 @@ local InlineRuleSet = {
   },
 };
 
-local VlessProxy = {
-  local vars = self,
-
-  name: error "'name' is required",
-  server: error "'server' is required",
-  port: error "'port' is required",
-  uuid: error "'uuid' is required",
-  network: null,
-  tls: null,
-  serverName: null,
-  flow: null,
-  clientFingerprint: null,
-  skipCertVerify: null,
-  udp: null,
-  packetEncoding: null,
-  alpn: null,
-
-  mihomo_:: proxyApi.VlessProxy {
-    name: vars.name,
-    server: vars.server,
-    port: vars.port,
-    uuid: vars.uuid,
-    network: vars.network,
-    tls: vars.tls,
-    servername: vars.serverName,
-    flow: vars.flow,
-    'client-fingerprint': vars.clientFingerprint,
-    'skip-cert-verify': vars.skipCertVerify,
-    udp: vars.udp,
-    'packet-encoding': vars.packetEncoding,
-    alpn: vars.alpn,
-  },
-};
-
-local Hysteria2Proxy = {
-  local vars = self,
-
-  name: error "'name' is required",
-  server: error "'server' is required",
-  port: null,
-  password: null,
-  obfs: null,
-  obfsPassword: null,
-  sni: null,
-  skipCertVerify: null,
-
-  mihomo_:: proxyApi.Hysteria2Proxy {
-    name: vars.name,
-    server: vars.server,
-    port: vars.port,
-    password: vars.password,
-    obfs: vars.obfs,
-    'obfs-password': vars.obfsPassword,
-    sni: vars.sni,
-    'skip-cert-verify': vars.skipCertVerify,
-  },
-};
-
-local DNS = {
-  local vars = self,
-
-  enable: true,
-  ipv6: null,
-  useHosts: null,
-  listen: null,
-  enhancedMode: null,
-  fakeIpRange: null,
-  fakeIpFilter: null,
-  defaultNameserver: null,
-  nameserver: null,
-  directNameserver: null,
-  proxyServerNameserver: null,
-  nameserverPolicy: null,
-
-  mihomo_:: configApi.DNS {
-    enable: vars.enable,
-    ipv6: vars.ipv6,
-    'use-hosts': vars.useHosts,
-    listen: vars.listen,
-    'enhanced-mode': vars.enhancedMode,
-    'fake-ip-range': vars.fakeIpRange,
-    'fake-ip-filter': vars.fakeIpFilter,
-    'default-nameserver': vars.defaultNameserver,
-    nameserver: vars.nameserver,
-    'direct-nameserver': vars.directNameserver,
-    'proxy-server-nameserver': vars.proxyServerNameserver,
-    'nameserver-policy': vars.nameserverPolicy,
-  },
-};
-
-local SniffProtocol = {
-  local vars = self,
-
-  ports: null,
-  overrideDestination: null,
-
-  mihomo_:: configApi.SniffProtocol {
-    ports: vars.ports,
-    'override-destination': vars.overrideDestination,
-  },
-};
-
-local Sniffer = {
-  Protocol:: SniffProtocol,
-
-  local vars = self,
-
-  enable: true,
-  sniffDnsCollision: null,
-  forceDnsMapping: null,
-  parsePureIp: null,
-  skipDomain: null,
-  sniff: null,
-
-  mihomo_:: configApi.Sniffer {
-    enable: vars.enable,
-    'sniff-dns-collision': vars.sniffDnsCollision,
-    'force-dns-mapping': vars.forceDnsMapping,
-    'parse-pure-ip': vars.parsePureIp,
-    'skip-domain': vars.skipDomain,
-    sniff: vars.sniff,
-  },
-};
-
-local UDPBypassDestination = {
-  local vars = self,
-
-  prefix: error "'prefix' is required",
-  port: null,
-
-  mihomo_:: configApi.UDPBypassDestination {
-    prefix: vars.prefix,
-    port: vars.port,
-  },
-};
-
-local CapturePolicy = {
-  local vars = self,
-
-  firewall4Managed: null,
-  sourceInterfaces: null,
-  sources: null,
-  dns6Sources: null,
-  ports: null,
-  udpBypass: null,
-  udpRejectOutsideDnsBypass: null,
-  udpBypassDestinations: null,
-  dnsPort: null,
-  dnsBypassDomainSet: null,
-  dnsBypassRules: null,
-  fakeIp: null,
-  bypassMark: null,
-  bypassGids: null,
-  dnsBypassGids: null,
-
-  mihomo_:: configApi.CapturePolicy {
-    'firewall4-managed': vars.firewall4Managed,
-    'source-interfaces': vars.sourceInterfaces,
-    sources: vars.sources,
-    'dns6-sources': vars.dns6Sources,
-    ports: vars.ports,
-    'udp-bypass': vars.udpBypass,
-    'udp-reject-outside-dns-bypass': vars.udpRejectOutsideDnsBypass,
-    'udp-bypass-destinations': vars.udpBypassDestinations,
-    'dns-port': vars.dnsPort,
-    'dns-bypass-domain-set': vars.dnsBypassDomainSet,
-    'dns-bypass-rules': vars.dnsBypassRules,
-    'fake-ip': vars.fakeIp,
-    'bypass-mark': vars.bypassMark,
-    'bypass-gids': vars.bypassGids,
-    'dns-bypass-gids': vars.dnsBypassGids,
-  },
-};
-
-local Tun = {
-  local vars = self,
-
-  enable: null,
-  device: null,
-  stack: null,
-  mtu: null,
-  autoRoute: null,
-  autoRedirect: null,
-  autoDetectInterface: null,
-  iproute2TableIndex: null,
-  iproute2RuleIndex: null,
-  autoRedirectInputMark: null,
-  autoRedirectOutputMark: null,
-  includeInterface: null,
-  inet6Address: null,
-  dnsHijack: null,
-  routeExcludeAddress: null,
-  routeExcludeAddressSet: null,
-  capturePolicy: null,
-
-  mihomo_:: configApi.Tun {
-    enable: vars.enable,
-    device: vars.device,
-    stack: vars.stack,
-    mtu: vars.mtu,
-    'auto-route': vars.autoRoute,
-    'auto-redirect': vars.autoRedirect,
-    'auto-detect-interface': vars.autoDetectInterface,
-    'iproute2-table-index': vars.iproute2TableIndex,
-    'iproute2-rule-index': vars.iproute2RuleIndex,
-    'auto-redirect-input-mark': vars.autoRedirectInputMark,
-    'auto-redirect-output-mark': vars.autoRedirectOutputMark,
-    'include-interface': vars.includeInterface,
-    'inet6-address': vars.inet6Address,
-    'dns-hijack': vars.dnsHijack,
-    'route-exclude-address': vars.routeExcludeAddress,
-    'route-exclude-address-set': vars.routeExcludeAddressSet,
-    'capture-policy': vars.capturePolicy,
-  },
-};
-
 local Tailnet = {
   local vars = self,
 
-  enable: true,
-  firewallMode: 'nftables',
-  name: 'tailnet',
+  advertiseInterfaces: [],
+  advertiseRoutes: [],
   hostname: '',
   interface: 'tailscale0',
   stateDir: 'tailnet',
-  controlUrl: 'https://controlplane.tailscale.com',
   authKeyFile: '',
-  acceptRoutes: true,
-  advertiseRoutes: [],
-  advertiseInterfaces: [],
-  port: 41641,
 
   mihomo_:: {
     tailnet: configApi.Tailnet {
-      enable: vars.enable,
-      'firewall-mode': vars.firewallMode,
-      name: vars.name,
+      enable: true,
+      'firewall-mode': 'nftables',
+      name: 'tailnet',
       hostname: vars.hostname,
       interface: vars.interface,
       'state-dir': vars.stateDir,
-      'control-url': vars.controlUrl,
+      'control-url': 'https://controlplane.tailscale.com',
       'auth-key-file': vars.authKeyFile,
-      'accept-routes': vars.acceptRoutes,
+      'accept-routes': true,
       'advertise-routes': if std.length(vars.advertiseRoutes) > 0 then vars.advertiseRoutes else null,
       'advertise-interfaces': if std.length(vars.advertiseInterfaces) > 0 then vars.advertiseInterfaces else null,
-      port: vars.port,
+      port: 41641,
     },
     dns: {
       'fake-ip-filter': ['+.ts.net'],
-      'nameserver-policy': { '+.ts.net': ['tailscale://' + vars.name] },
+      'nameserver-policy': { '+.ts.net': ['tailscale://tailnet'] },
     },
   },
 };
@@ -480,96 +244,78 @@ local NativeCapture = {
 
   lanInterfaces: ['br-lan'],
   mtu: 1500,
-  dnsBypassDomainSet: 'cn-domain',
-  dnsBypassRules: null,
-  udpBypass: [443, 8443],
-  udpRejectOutsideDnsBypass: null,
-  udpBypassDestinations: null,
-  logLevel: 'warning',
-  unifiedDelay: true,
-  externalUi: 'ui',
-  externalUiUrl: 'https://github.com/Zephyruso/zashboard/releases/latest/download/dist-no-fonts.zip',
-  externalController: null,
-  hosts: null,
-  proxies: null,
-  proxyGroups: null,
-  ruleProviders: null,
-  rules: null,
+  bypassCnDomains: 'cn-domain',
+  bypassMatchedRules: null,
+  rejectForeignUdpPorts: null,
+  directUdpDestinations: null,
+  sniffPureIp: false,
+  sniffTlsPorts: [443],
+  dashboard: true,
 
-  capturePolicy: CapturePolicy {
-    firewall4Managed: true,
-    sourceInterfaces: vars.lanInterfaces,
+  local capturePolicy = configApi.CapturePolicy {
+    'firewall4-managed': true,
+    'source-interfaces': vars.lanInterfaces,
     sources: [],
-    dns6Sources: ['fd00::/8', 'fe80::/10'],
+    'dns6-sources': ['fd00::/8', 'fe80::/10'],
     ports: [22, 80, 443, 8080, 8443],
-    udpBypass: vars.udpBypass,
-    udpRejectOutsideDnsBypass: vars.udpRejectOutsideDnsBypass,
-    udpBypassDestinations: vars.udpBypassDestinations,
-    dnsPort: 1053,
-    dnsBypassDomainSet: vars.dnsBypassDomainSet,
-    dnsBypassRules: vars.dnsBypassRules,
-    fakeIp: if vars.dnsBypassDomainSet == null then '28.0.0.0/8' else null,
-    bypassMark: 7894,
-    bypassGids: [7890],
-    dnsBypassGids: [453, 7890],
-  },
-
-  tun: Tun {
-    enable: true,
-    device: 'mihomo0',
-    stack: 'system',
-    mtu: vars.mtu,
-    autoRoute: true,
-    autoRedirect: true,
-    autoDetectInterface: false,
-    iproute2TableIndex: 100,
-    iproute2RuleIndex: 5206,
-    autoRedirectInputMark: 7892,
-    autoRedirectOutputMark: 7894,
-    includeInterface: vars.lanInterfaces,
-    inet6Address: [],
-    dnsHijack: [],
-    routeExcludeAddressSet: ['cn-ip'],
-    routeExcludeAddress: [
-      '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
-      '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
-    ],
-    capturePolicy: vars.capturePolicy,
-  },
-
-  dns: DNS {
-    enable: true,
-    listen: '0.0.0.0:1053',
-    ipv6: false,
-    directNameserver: ['127.0.0.1:53'],
-    enhancedMode: if vars.dnsBypassDomainSet == null then 'fake-ip' else 'redir-host',
-    fakeIpRange: if vars.dnsBypassDomainSet == null then '28.0.0.1/8' else null,
-  },
-
-  sniffer: Sniffer {
-    enable: vars.dnsBypassDomainSet != null,
-    sniffDnsCollision: if vars.dnsBypassDomainSet != null then true else null,
-    forceDnsMapping: if vars.dnsBypassDomainSet != null then false else null,
-    parsePureIp: if vars.dnsBypassDomainSet != null then false else null,
-    sniff: if vars.dnsBypassDomainSet != null then {
-      TLS: SniffProtocol { ports: [443], overrideDestination: true },
-    } else null,
+    'udp-bypass': if vars.rejectForeignUdpPorts != null then [] else [443, 8443],
+    'udp-reject-outside-dns-bypass': vars.rejectForeignUdpPorts,
+    'udp-bypass-destinations':
+      if vars.directUdpDestinations == null then null
+      else [configApi.UDPBypassDestination + d for d in vars.directUdpDestinations],
+    'dns-port': 1053,
+    'dns-bypass-domain-set': vars.bypassCnDomains,
+    'dns-bypass-rules': vars.bypassMatchedRules,
+    'fake-ip': if vars.bypassCnDomains == null then '28.0.0.0/8' else null,
+    'bypass-mark': 7894,
+    'bypass-gids': [7890],
+    'dns-bypass-gids': [453, 7890],
   },
 
   mihomo_:: configApi.Config {
-    'log-level': vars.logLevel,
-    'unified-delay': vars.unifiedDelay,
-    'external-ui': vars.externalUi,
-    'external-ui-url': vars.externalUiUrl,
-    'external-controller': vars.externalController,
-    hosts: vars.hosts,
-    proxies: vars.proxies,
-    'proxy-groups': vars.proxyGroups,
-    'rule-providers': vars.ruleProviders,
-    rules: vars.rules,
-    tun: vars.tun.mihomo_,
-    dns: vars.dns.mihomo_,
-    sniffer: vars.sniffer.mihomo_,
+    'log-level': 'warning',
+    'unified-delay': true,
+    'external-ui': if vars.dashboard then 'ui' else null,
+    'external-ui-url': if vars.dashboard then 'https://github.com/Zephyruso/zashboard/releases/latest/download/dist-no-fonts.zip' else null,
+    tun: configApi.Tun {
+      enable: true,
+      device: 'mihomo0',
+      stack: 'system',
+      mtu: vars.mtu,
+      'auto-route': true,
+      'auto-redirect': true,
+      'auto-detect-interface': false,
+      'iproute2-table-index': 100,
+      'iproute2-rule-index': 5206,
+      'auto-redirect-input-mark': 7892,
+      'auto-redirect-output-mark': 7894,
+      'include-interface': vars.lanInterfaces,
+      'inet6-address': [],
+      'dns-hijack': [],
+      'route-exclude-address-set': ['cn-ip'],
+      'route-exclude-address': [
+        '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
+        '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
+      ],
+      'capture-policy': capturePolicy,
+    },
+    dns: configApi.DNS {
+      enable: true,
+      listen: '0.0.0.0:1053',
+      ipv6: false,
+      'direct-nameserver': ['127.0.0.1:53'],
+      'enhanced-mode': if vars.bypassCnDomains == null then 'fake-ip' else 'redir-host',
+      'fake-ip-range': if vars.bypassCnDomains == null then '28.0.0.1/8' else null,
+    },
+    sniffer: if vars.bypassCnDomains == null then configApi.Sniffer { enable: false } else configApi.Sniffer {
+      enable: true,
+      'sniff-dns-collision': true,
+      'force-dns-mapping': false,
+      'parse-pure-ip': vars.sniffPureIp,
+      sniff: {
+        TLS: configApi.SniffProtocol { ports: vars.sniffTlsPorts, 'override-destination': true },
+      },
+    },
   },
 };
 
@@ -585,17 +331,16 @@ local renderRule(r) =
 local Config = {
   local vars = self,
 
-  mode: null,
-  logLevel: null,
-  externalController: null,
-  mixedPort: null,
-  allowLan: null,
-  unifiedDelay: null,
-  externalUi: null,
-  externalUiUrl: null,
-  dns: null,
-  tun: null,
-  sniffer: null,
+  apiAddress: ':9090',
+  localProxyPort: null,
+  domesticNameservers: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'],
+  remoteNameservers: null,
+  bootstrapNameservers: ['tls://223.5.5.5', 'tls://223.6.6.6'],
+  lanNameservers: null,
+  fakeIpBypassDomains: [],
+  tsNetResolver: 'system',
+  excludeTunCidrs: null,
+  skipSniffDomains: [],
   capture: null,
   tailnet: null,
   providers: {},
@@ -618,7 +363,22 @@ local Config = {
     if k != 'dns' && k != 'sniffer' && k != 'tun' && captureRaw[k] != null
   },
 
-  local baseDns = if vars.dns == null then {} else vars.dns.mihomo_,
+  local basePolicy =
+    { '+.ts.net': vars.tsNetResolver } +
+    (if vars.remoteNameservers != null then { 'rule-set:cn-domain': vars.domesticNameservers } else {}) +
+    (if vars.lanNameservers != null then { '+.lan': vars.lanNameservers } else {}) +
+    (if vars.tailnet != null then tailnetRaw.dns['nameserver-policy'] else {}),
+
+  local baseDns = {
+    enable: true,
+    ipv6: true,
+    'enhanced-mode': 'fake-ip',
+    'fake-ip-filter': vars.fakeIpBypassDomains,
+    'default-nameserver': vars.bootstrapNameservers,
+    nameserver: if vars.remoteNameservers != null then vars.remoteNameservers else vars.domesticNameservers,
+    'proxy-server-nameserver': if vars.remoteNameservers != null then vars.domesticNameservers else null,
+    'nameserver-policy': basePolicy,
+  },
   local mergedDnsBase = nonNull(baseDns) + (if vars.capture != null then nonNull(captureRaw.dns) else {}),
   local mergedDns = configApi.DNS + mergedDnsBase + (
     if vars.tailnet != null then {
@@ -627,28 +387,38 @@ local Config = {
     } else {}
   ),
 
-  local baseTun = if vars.tun == null then {} else vars.tun.mihomo_,
-  local mergedTun = (if vars.capture != null then nonNull(captureRaw.tun) else {}) + nonNull(baseTun),
+  local clientSniffer = configApi.Sniffer {
+    enable: true,
+    'parse-pure-ip': true,
+    sniff: {
+      HTTP: configApi.SniffProtocol { ports: [80, '8080-8880'], 'override-destination': true },
+      TLS: configApi.SniffProtocol { ports: [443, 8443], 'override-destination': true },
+      QUIC: configApi.SniffProtocol { ports: [443, 8443] },
+    },
+    'skip-domain': if std.length(vars.skipSniffDomains) > 0 then vars.skipSniffDomains else null,
+  },
+  local mergedSniffer =
+    if vars.capture != null then nonNull(captureRaw.sniffer) + (
+      if std.length(vars.skipSniffDomains) > 0 then { 'skip-domain': vars.skipSniffDomains } else {}
+    )
+    else clientSniffer,
 
-  local baseSniffer = if vars.sniffer == null then {} else vars.sniffer.mihomo_,
-  local mergedSniffer = nonNull(baseSniffer) + (if vars.capture != null then nonNull(captureRaw.sniffer) else {}),
+  local mergedTun =
+    if vars.capture != null then captureRaw.tun
+    else if vars.excludeTunCidrs != null then configApi.Tun { 'route-exclude-address': vars.excludeTunCidrs }
+    else null,
 
-  local topGeneral = nonNull({
-    mode: vars.mode,
-    'log-level': vars.logLevel,
-    'external-controller': vars.externalController,
-    'mixed-port': vars.mixedPort,
-    'allow-lan': vars.allowLan,
-    'unified-delay': vars.unifiedDelay,
-    'external-ui': vars.externalUi,
-    'external-ui-url': vars.externalUiUrl,
-  }),
-
-  mihomo_:: configApi.Config + topGeneral + captureGeneral {
+  mihomo_:: configApi.Config {
+    mode: 'rule',
+    'log-level': 'info',
+    'external-controller': vars.apiAddress,
+    'mixed-port': vars.localProxyPort,
+    'allow-lan': if vars.localProxyPort != null then true else null,
+  } + captureGeneral {
     tailnet: if vars.tailnet != null then tailnetRaw.tailnet else null,
-    dns: if std.length(nonNull(mergedDns)) > 0 then mergedDns else null,
-    tun: if std.length(mergedTun) > 0 then configApi.Tun + mergedTun else null,
-    sniffer: if std.length(mergedSniffer) > 0 then configApi.Sniffer + mergedSniffer else null,
+    dns: mergedDns,
+    tun: mergedTun,
+    sniffer: configApi.Sniffer + mergedSniffer,
     'proxy-providers': if std.length(vars.providers) > 0 then {
       [k]: vars.providers[k]
       for k in std.objectFields(vars.providers)
@@ -682,13 +452,6 @@ local manifestYaml(a) = std.manifestYamlDoc(
   DomainSet:: DomainSet,
   IpSet:: IpSet,
   InlineRuleSet:: InlineRuleSet,
-  VlessProxy:: VlessProxy,
-  Hysteria2Proxy:: Hysteria2Proxy,
-  DNS:: DNS,
-  Sniffer:: Sniffer,
-  UDPBypassDestination:: UDPBypassDestination,
-  CapturePolicy:: CapturePolicy,
-  Tun:: Tun,
   Tailnet:: Tailnet,
   NativeCapture:: NativeCapture,
   Config:: Config,

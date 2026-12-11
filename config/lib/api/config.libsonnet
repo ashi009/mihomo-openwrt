@@ -342,6 +342,9 @@ local Tun = {
   'udp-timeout': null,
 };
 
+// CapturePolicy selects forwarded IPv4 TCP/UDP flows. DNS has its own scope
+// and is redirected before destination exclusions. A nil policy is upstream
+// behavior; an enabled policy never captures router-originated traffic.
 local CapturePolicy = {
   // []uint32
   'bypass-gids': null,
@@ -375,6 +378,7 @@ local CapturePolicy = {
   'udp-reject-outside-dns-bypass': null,
 };
 
+// Port zero matches all UDP destination ports in the prefix.
 local UDPBypassDestination = {
   // uint16
   port: null,
@@ -382,29 +386,42 @@ local UDPBypassDestination = {
   prefix: error '\'prefix\' is required',
 };
 
+// Config configures the embedded Tailscale service and its DNS integration.
 local Tailnet = {
+  // Whether to accept subnet routes advertised by other tailnet peers.
   // bool
   'accept-routes': null,
+  // LAN interfaces whose non-link-local prefixes are auto-discovered and advertised.
   // []string
   'advertise-interfaces': null,
+  // Explicit IPv4/IPv6 CIDR prefixes advertised as subnet routes.
   // []netip.Prefix
   'advertise-routes': null,
+  // Optional path to a pre-authentication key file for headless enrollment.
   // string
   'auth-key-file': null,
+  // Tailscale coordination server URL.
   // string
   'control-url': null,
+  // Enables the embedded Tailscale node.
   // bool
   enable: null,
+  // Firewall backend for Tailscale dataplane rules ("nftables", "iptables", or "auto").
   // string
   'firewall-mode': null,
+  // Tailnet machine hostname; defaults to the system hostname when empty.
   // string
   hostname: null,
+  // TUN interface name created for the tailnet.
   // string
   interface: null,
+  // Logical tailnet identifier referenced by tailscale://<name> DNS resolvers.
   // string
   name: null,
+  // WireGuard UDP listen port.
   // uint16
   port: null,
+  // Directory under mihomo home storing tailscaled state and keys.
   // string
   'state-dir': null,
 };

@@ -36,8 +36,9 @@ type defSpec struct {
 }
 
 type parsedStruct struct {
-	pkg  string
-	decl *ast.StructType
+	pkg      string
+	comments []string
+	decl     *ast.StructType
 }
 
 type fieldEntry struct {
@@ -94,7 +95,15 @@ func main() {
 				if !ok {
 					continue
 				}
-				structs[ts.Name.Name] = append(structs[ts.Name.Name], parsedStruct{pkg: pkgName, decl: st})
+				doc := ts.Doc
+				if doc == nil && len(gen.Specs) == 1 {
+					doc = gen.Doc
+				}
+				structs[ts.Name.Name] = append(structs[ts.Name.Name], parsedStruct{
+					pkg:      pkgName,
+					comments: extractCommentGroups(doc, nil),
+					decl:     st,
+				})
 			}
 		}
 	}
@@ -196,7 +205,7 @@ func writeDef(buf *bytes.Buffer, fset *token.FileSet, structs map[string][]parse
 			fields[key] = fieldEntry{
 				key:       key,
 				goType:    typeBuf.String(),
-				comments:  extractComments(f),
+				comments:  extractCommentGroups(f.Doc, f.Comment),
 				omitempty: slices.Contains(parts[1:], "omitempty"),
 			}
 		}
@@ -230,6 +239,13 @@ func writeDef(buf *bytes.Buffer, fset *token.FileSet, structs map[string][]parse
 	}
 	sort.Strings(varKeys)
 
+	rootPS, err := findStruct(structs, def.Struct, def.Pkg)
+	if err != nil {
+		return fmt.Errorf("%s: %w", def.Name, err)
+	}
+	for _, c := range rootPS.comments {
+		fmt.Fprintf(buf, "// %s\n", c)
+	}
 	fmt.Fprintf(buf, "local %s = {\n", def.Name)
 	for _, k := range fixedKeys {
 		if e, ok := fields[k]; ok {
@@ -270,11 +286,11 @@ func baseTypeName(expr ast.Expr) string {
 	}
 }
 
-func extractComments(f *ast.Field) []string {
+func extractCommentGroups(groups ...*ast.CommentGroup) []string {
 	var out []string
-	appendGroup := func(cg *ast.CommentGroup) {
+	for _, cg := range groups {
 		if cg == nil {
-			return
+			continue
 		}
 		for _, line := range strings.Split(cg.Text(), "\n") {
 			line = strings.TrimSpace(line)
@@ -283,8 +299,6 @@ func extractComments(f *ast.Field) []string {
 			}
 		}
 	}
-	appendGroup(f.Doc)
-	appendGroup(f.Comment)
 	return out
 }
 

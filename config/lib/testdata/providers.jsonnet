@@ -1,3 +1,4 @@
+local proxyApi = import 'config/lib/api/proxy.libsonnet';
 local mihomo = import 'config/lib/mihomo.libsonnet';
 
 local fallback = mihomo.Fallback { name: 'Fetch', proxies: [mihomo.DIRECT] };
@@ -9,7 +10,7 @@ mihomo.finalize({
       name: 'inline',
       prefix: '🆘 ',
       nodes: [
-        mihomo.Hysteria2Proxy { name: 'hy1', server: '1.2.3.4', port: 443, password: 'pw' },
+        proxyApi.Hysteria2Proxy { name: 'hy1', server: '1.2.3.4', port: 443, password: 'pw' },
       ],
     },
   },

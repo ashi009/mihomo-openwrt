@@ -1,19 +1,23 @@
 local mihomo = import 'config/lib/mihomo.libsonnet';
 
 local groupGoogleAI = mihomo.Group { name: 'GoogleAI', proxies: [mihomo.DIRECT, mihomo.REJECT, 'verify-host'] };
+local capture = (mihomo.NativeCapture {
+  directUdpDestinations: [{ prefix: '198.51.100.4/32', port: 8080 }],
+}).mihomo_;
 
-mihomo.finalize(mihomo.NativeCapture {
-  externalController: '0.0.0.0:19090',
-  logLevel: 'debug',
-  udpRejectOutsideDnsBypass: [8080],
-  udpBypassDestinations: [
-    mihomo.UDPBypassDestination { prefix: '198.51.100.4/32', port: 8080 },
-  ],
+mihomo.finalize(capture {
+  'external-controller': '0.0.0.0:19090',
+  'log-level': 'debug',
+  tun+: {
+    'capture-policy'+: {
+      'udp-reject-outside-dns-bypass': [8080],
+    },
+  },
   dns+: {
-    useHosts: true,
+    'use-hosts': true,
     nameserver: ['127.0.0.1:15353'],
-    directNameserver: ['127.0.0.1:15353'],
-    defaultNameserver: ['127.0.0.1:15353'],
+    'direct-nameserver': ['127.0.0.1:15353'],
+    'default-nameserver': ['127.0.0.1:15353'],
   },
   hosts: {
     'probe.test': '192.0.2.42',
@@ -22,8 +26,8 @@ mihomo.finalize(mihomo.NativeCapture {
     'cn-ip.test': '198.51.100.3',
   },
   proxies: [{ name: 'verify-host', type: 'http', server: '127.0.0.1', port: 19081 }],
-  proxyGroups: [groupGoogleAI],
-  ruleProviders: {
+  'proxy-groups': [groupGoogleAI],
+  'rule-providers': {
     'cn-ip': { type: 'file', behavior: 'ipcidr', format: 'yaml', path: './cn-ip.yaml' },
     'cn-domain': mihomo.InlineRuleSet { behavior: 'domain', payload: ['download.test'] },
   },

@@ -5,21 +5,14 @@ local auto = mihomo.SmartGroup { name: 'Auto', providers: [sub.name], policyPrio
 local direct = mihomo.Group { name: 'Direct', proxies: [mihomo.DIRECT, auto.name] };
 
 mihomo.finalize(mihomo.Config {
-  mode: 'rule',
-  externalController: ':9090',
-  dns: mihomo.DNS {
-    fakeIpFilter: ['*', '+.lan'],
-    nameserver: ['https://1.1.1.1/dns-query'],
-    nameserverPolicy: { 'rule-set:cn-domain': ['223.5.5.5'] },
-  },
-  sniffer: mihomo.Sniffer {
-    skipDomain: ['Mijia Cloud'],
-  },
+  remoteNameservers: ['https://1.1.1.1/dns-query'],
+  lanNameservers: ['127.0.0.1:53'],
+  fakeIpBypassDomains: ['*', '+.lan'],
+  skipSniffDomains: ['Mijia Cloud'],
   capture: mihomo.NativeCapture {
-    externalUi: null,
-    externalUiUrl: null,
+    dashboard: false,
     mtu: 1420,
-    udpBypass: [],
+    rejectForeignUdpPorts: [443, 8443],
   },
   tailnet: mihomo.Tailnet { advertiseInterfaces: ['br-lan'] },
   providers: { [sub.name]: sub },

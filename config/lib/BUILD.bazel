@@ -25,7 +25,10 @@ TESTS = [
     testonly = True,
     src = "testdata/%s.jsonnet" % name,
     outs = ["testdata/%s.json" % name],
-    deps = [":mihomo"],
+    deps = [
+        ":mihomo",
+        "//config/lib/api:proxy",
+    ],
 ) for name in TESTS]
 
 [diff_test(

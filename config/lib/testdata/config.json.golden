@@ -1,5 +1,9 @@
 {
    "dns": {
+      "default-nameserver": [
+         "tls://223.5.5.5",
+         "tls://223.6.6.6"
+      ],
       "direct-nameserver": [
          "127.0.0.1:53"
       ],
@@ -16,13 +20,21 @@
          "https://1.1.1.1/dns-query"
       ],
       "nameserver-policy": {
+         "+.lan": [
+            "127.0.0.1:53"
+         ],
          "+.ts.net": [
             "tailscale://tailnet"
          ],
          "rule-set:cn-domain": [
-            "223.5.5.5"
+            "https://doh.pub/dns-query",
+            "https://dns.alidns.com/dns-query"
          ]
-      }
+      },
+      "proxy-server-nameserver": [
+         "https://doh.pub/dns-query",
+         "https://dns.alidns.com/dns-query"
+      ]
    },
    "external-controller": ":9090",
    "log-level": "warning",
@@ -155,7 +167,11 @@
             "br-lan"
          ],
          "sources": [ ],
-         "udp-bypass": [ ]
+         "udp-bypass": [ ],
+         "udp-reject-outside-dns-bypass": [
+            443,
+            8443
+         ]
       },
       "device": "mihomo0",
       "dns-hijack": [ ],
