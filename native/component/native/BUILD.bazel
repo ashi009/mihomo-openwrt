@@ -13,6 +13,7 @@ go_library(
         "service_linux.go",
     ],
     importpath = "github.com/metacubex/mihomo/component/native",
+    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_metacubex_mihomo//listener/config",

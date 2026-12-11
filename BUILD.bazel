@@ -33,23 +33,16 @@ go_binary(
     ],
     gotags = NATIVE_TAGS,
     pure = "on",
+    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     x_defs = MIHOMO_X_DEFS | TAILSCALE_X_DEFS,
 )
 
-go_binary(
+go_cross_binary(
     name = "mihomo_linux_arm64",
-    embed = ["@com_github_metacubex_mihomo//:mihomo_lib"],
-    gc_linkopts = [
-        "-s",
-        "-w",
-    ],
-    goarch = "arm64",
-    goos = "linux",
-    gotags = NATIVE_TAGS,
-    pure = "on",
+    platform = "@rules_go//go/toolchain:linux_arm64",
+    target = ":mihomo",
     visibility = ["//visibility:public"],
-    x_defs = MIHOMO_X_DEFS | TAILSCALE_X_DEFS,
 )
 
 go_binary(
@@ -61,6 +54,7 @@ go_binary(
     ],
     gotags = NATIVE_TAGS + ["no_tailnet"],
     pure = "on",
+    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     x_defs = MIHOMO_X_DEFS,
 )

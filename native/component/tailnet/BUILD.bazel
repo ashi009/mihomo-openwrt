@@ -13,6 +13,7 @@ go_library(
         "service_notailnet.go",
     ],
     importpath = "github.com/metacubex/mihomo/component/tailnet",
+    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = select({
         ":no_tailnet": [],
@@ -53,6 +54,7 @@ go_test(
     gotags = MIHOMO_TAGS,
     pure = "on",
     tags = ["manual"],
+    visibility = ["//tests/linux:__pkg__"],
     deps = [
         "@com_github_metacubex_mihomo//component/resolver",
         "@com_github_metacubex_mihomo//constant",
