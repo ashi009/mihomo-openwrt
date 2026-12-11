@@ -122,9 +122,9 @@ func TestDualWindowReliabilityAndDecay(t *testing.T) {
 		if r.Name == "flaky" {
 			st := eng.ExportStats()["flaky"]
 			// After 48h (6 half-lives of 8h), betaLong decays by 2^-6 = 1/64 -> near prior.
-			_, rel, _ := eng.scoreNodeLocked("flaky", st, now)
-			if rel < 0.90 {
-				t.Fatalf("expected decayed reliability >= 0.90 after 48h, got %.3f", rel)
+			m := eng.scoreNodeLocked("flaky", st, now)
+			if m.rel < 0.90 {
+				t.Fatalf("expected decayed reliability >= 0.90 after 48h, got %.3f", m.rel)
 			}
 		}
 	}
@@ -471,5 +471,60 @@ func TestStorePersistenceAndLegacyTolerance(t *testing.T) {
 	}
 	if after := LoadGroup(db, "JP"); len(after) != 0 {
 		t.Fatalf("expected empty after FlushAll, got %+v", after)
+	}
+}
+
+func TestRankingsFormatAndDebugFields(t *testing.T) {
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "US",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxies := []ProxySnapshot{
+		{Name: "us-0.1x", Alive: true, History: probeSeries(base, time.Minute, 180, 200)},
+		{Name: "us-1x", Alive: true, History: probeSeries(base, time.Minute, 180, 180)},
+		{Name: "us-cooled", Alive: true, History: probeSeries(base, time.Minute, 100)},
+		{Name: "us-untested", Alive: true},
+		{Name: "us-down", Alive: false},
+	}
+	now = base.Add(2 * time.Minute)
+	eng.Ingest(proxies)
+	eng.RecordNodeFailure("us-cooled", len(proxies))
+
+	ranks := eng.Rankings(proxies)
+	if len(ranks) != len(proxies) {
+		t.Fatalf("len(ranks) = %d, want %d", len(ranks), len(proxies))
+	}
+
+	byName := make(map[string]NodeRank, len(ranks))
+	for _, r := range ranks {
+		byName[r.Name] = r
+	}
+
+	rCheap := byName["us-0.1x"]
+	if rCheap.Rank != "98%" {
+		t.Errorf("us-0.1x Rank = %q, want 98%%", rCheap.Rank)
+	}
+	if rCheap.Multiplier != 0.1 || math.Abs(rCheap.CostFactor-round4(math.Pow(0.1, DefaultCostPower))) > 1e-4 {
+		t.Errorf("us-0.1x cost fields = (mult=%v, factor=%v)", rCheap.Multiplier, rCheap.CostFactor)
+	}
+	if rCheap.RTT <= 0 || rCheap.Jitter <= 0 || rCheap.Score <= 0 || rCheap.RelShort <= 0 || rCheap.RelLong <= 0 || !rCheap.Alive || !rCheap.HasRTT {
+		t.Errorf("unexpected debug fields for us-0.1x: %+v", rCheap)
+	}
+
+	rCooled := byName["us-cooled"]
+	if rCooled.Rank != "CD30s" || rCooled.CooldownSec != 30 || rCooled.ConsecFails != 1 {
+		t.Errorf("us-cooled = %+v, want Rank=CD30s, CooldownSec=30, ConsecFails=1", rCooled)
+	}
+	if byName["us-untested"].Rank != "--" || byName["us-untested"].HasRTT {
+		t.Errorf("us-untested = %+v, want Rank=--, HasRTT=false", byName["us-untested"])
+	}
+	if byName["us-down"].Rank != "down" || byName["us-down"].Alive {
+		t.Errorf("us-down = %+v, want Rank=down, Alive=false", byName["us-down"])
 	}
 }

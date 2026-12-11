@@ -35,10 +35,23 @@ const (
 	panicWindow  = 15 * time.Second
 )
 
-// NodeRank matches the Zashboard /group/weights payload element shape.
+// NodeRank matches the Zashboard /group/weights payload element shape while exposing
+// structured scoring and reliability fields for debugging via the HTTP API.
 type NodeRank struct {
-	Name string `json:"Name"`
-	Rank string `json:"Rank"`
+	Name        string  `json:"Name"`
+	Rank        string  `json:"Rank"`
+	Score       float64 `json:"score"`
+	Reliability float64 `json:"reliability"`
+	RelShort    float64 `json:"relShort"`
+	RelLong     float64 `json:"relLong"`
+	RTT         float64 `json:"rtt"`
+	Jitter      float64 `json:"jitter"`
+	Multiplier  float64 `json:"multiplier"`
+	CostFactor  float64 `json:"costFactor"`
+	Alive       bool    `json:"alive"`
+	HasRTT      bool    `json:"hasRTT"`
+	CooldownSec int     `json:"cooldownSec,omitempty"`
+	ConsecFails int     `json:"consecFails,omitempty"`
 }
 
 // Config configures a group's Smart Engine.
@@ -77,6 +90,17 @@ type NodeStats struct {
 	lastDialCredit time.Time
 }
 
+type nodeMetrics struct {
+	score      float64
+	rel        float64
+	relShort   float64
+	relLong    float64
+	rtt        float64
+	jitter     float64
+	mult       float64
+	costFactor float64
+}
+
 type rankedNode struct {
 	name          string
 	idx           int
@@ -84,9 +108,8 @@ type rankedNode struct {
 	inCooldown    bool
 	cooldownUntil time.Time
 	hasRTT        bool
-	score         float64
-	rel           float64
-	mult          float64
+	consecFails   int
+	metrics       nodeMetrics
 }
 
 // Engine implements dual-window reliability scoring, cost-aware selection, hysteresis,
@@ -155,7 +178,7 @@ func (e *Engine) SelectCandidates(proxies []ProxySnapshot, host string, isUDP bo
 				if eligible[i].name != pinned {
 					continue
 				}
-				if i == 0 || !eligible[0].hasRTT || eligible[i].score <= stickyMaxDegradeRatio*eligible[0].score {
+				if i == 0 || !eligible[0].hasRTT || eligible[i].metrics.score <= stickyMaxDegradeRatio*eligible[0].metrics.score {
 					if i > 0 {
 						chosen := eligible[i]
 						copy(eligible[1:i+1], eligible[:i])
@@ -269,7 +292,8 @@ func (e *Engine) RecordDialSuccess(node, host string) {
 	}
 }
 
-// Rankings returns Zashboard-compatible node rankings and compact score/reliability labels.
+// Rankings returns Zashboard-compatible node rankings with concise card labels and
+// structured debug metrics.
 func (e *Engine) Rankings(proxies []ProxySnapshot) []NodeRank {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -280,9 +304,25 @@ func (e *Engine) Rankings(proxies []ProxySnapshot) []NodeRank {
 	ranks := make([]NodeRank, 0, len(eligible)+len(cooled)+len(dead))
 	appendList := func(nodes []rankedNode) {
 		for _, n := range nodes {
+			cdSec := 0
+			if n.inCooldown {
+				cdSec = max(int(math.Ceil(n.cooldownUntil.Sub(now).Seconds())), 1)
+			}
 			ranks = append(ranks, NodeRank{
-				Name: n.name,
-				Rank: formatRankLabel(n, now),
+				Name:        n.name,
+				Rank:        formatRankLabel(n, cdSec),
+				Score:       round1(n.metrics.score),
+				Reliability: round4(n.metrics.rel),
+				RelShort:    round4(n.metrics.relShort),
+				RelLong:     round4(n.metrics.relLong),
+				RTT:         round1(n.metrics.rtt),
+				Jitter:      round1(n.metrics.jitter),
+				Multiplier:  n.metrics.mult,
+				CostFactor:  round4(n.metrics.costFactor),
+				Alive:       n.alive,
+				HasRTT:      n.hasRTT,
+				CooldownSec: cdSec,
+				ConsecFails: n.consecFails,
 			})
 		}
 	}
@@ -292,11 +332,9 @@ func (e *Engine) Rankings(proxies []ProxySnapshot) []NodeRank {
 	return ranks
 }
 
-func formatRankLabel(n rankedNode, now time.Time) string {
-	relPct := int(math.Round(n.rel * 100))
+func formatRankLabel(n rankedNode, cdSec int) string {
 	if n.inCooldown {
-		rem := max(int(math.Ceil(n.cooldownUntil.Sub(now).Seconds())), 1)
-		return fmt.Sprintf("CD %ds · %d%%", rem, relPct)
+		return fmt.Sprintf("CD%ds", cdSec)
 	}
 	if !n.alive {
 		return "down"
@@ -304,10 +342,15 @@ func formatRankLabel(n rankedNode, now time.Time) string {
 	if !n.hasRTT {
 		return "--"
 	}
-	if math.Abs(n.mult-1.0) > 1e-6 {
-		return fmt.Sprintf("%d%% · %gx · %.0f", relPct, n.mult, n.score)
-	}
-	return fmt.Sprintf("%d%% · %.0f", relPct, n.score)
+	return fmt.Sprintf("%d%%", int(math.Round(n.metrics.rel*100)))
+}
+
+func round1(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
 }
 
 // ExportStats returns deep copies of persisted NodeStats keyed by proxy name.
@@ -433,7 +476,7 @@ func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time
 			continue
 		}
 		st := e.getOrCreateStatsLocked(p.Name, now)
-		score, rel, mult := e.scoreNodeLocked(p.Name, st, now)
+		m := e.scoreNodeLocked(p.Name, st, now)
 		inCooldown := !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil)
 		item := rankedNode{
 			name:          p.Name,
@@ -442,9 +485,8 @@ func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time
 			inCooldown:    inCooldown,
 			cooldownUntil: st.cooldownUntil,
 			hasRTT:        st.HasRTT,
-			score:         score,
-			rel:           rel,
-			mult:          mult,
+			consecFails:   st.consecFails,
+			metrics:       m,
 		}
 		switch {
 		case p.Alive && !inCooldown:
@@ -461,8 +503,8 @@ func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time
 			if items[i].hasRTT != items[j].hasRTT {
 				return items[i].hasRTT
 			}
-			if items[i].score != items[j].score {
-				return items[i].score < items[j].score
+			if items[i].metrics.score != items[j].metrics.score {
+				return items[i].metrics.score < items[j].metrics.score
 			}
 			return items[i].idx < items[j].idx
 		})
@@ -472,7 +514,7 @@ func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time
 		if !cooled[i].cooldownUntil.Equal(cooled[j].cooldownUntil) {
 			return cooled[i].cooldownUntil.Before(cooled[j].cooldownUntil)
 		}
-		return cooled[i].score < cooled[j].score
+		return cooled[i].metrics.score < cooled[j].metrics.score
 	})
 	sortByScore(dead)
 
@@ -485,8 +527,8 @@ func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time
 				if eligible[i].name == e.currentPrimary {
 					cur := eligible[i]
 					if cur.hasRTT || !best.hasRTT {
-						margin := max(float64(e.tolerance), hysteresisRelFraction*cur.score)
-						if best.score >= cur.score-margin {
+						margin := max(float64(e.tolerance), hysteresisRelFraction*cur.metrics.score)
+						if best.metrics.score >= cur.metrics.score-margin {
 							copy(eligible[1:i+1], eligible[:i])
 							eligible[0] = cur
 							kept = true
@@ -509,22 +551,31 @@ func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time
 	return primary, eligible, cooled, dead
 }
 
-func (e *Engine) scoreNodeLocked(name string, st *NodeStats, now time.Time) (score, rel, mult float64) {
+func (e *Engine) scoreNodeLocked(name string, st *NodeStats, now time.Time) nodeMetrics {
 	snap := *st
 	decayStats(&snap, now)
 
 	rShort := (snap.AlphaShort + shortPriorAlpha) / (snap.AlphaShort + snap.BetaShort + shortPriorAlpha + shortPriorBeta)
 	rLong := (snap.AlphaLong + longPriorAlpha) / (snap.AlphaLong + snap.BetaLong + longPriorAlpha + longPriorBeta)
-	rel = min(rShort, rLong)
+	rel := min(rShort, rLong)
 
 	rttEff := untestedRTTMs
 	if snap.HasRTT {
 		rttEff = snap.RTTEWMA + 0.5*snap.JitterEWMA
 	}
 	base := rttEff/(rel*rel) + failPenaltyMs*(1.0-rel)
-	mult = e.costParser.Multiplier(name)
-	score = base * e.costParser.Factor(name)
-	return score, rel, mult
+	mult := e.costParser.Multiplier(name)
+	factor := e.costParser.Factor(name)
+	return nodeMetrics{
+		score:      base * factor,
+		rel:        rel,
+		relShort:   rShort,
+		relLong:    rLong,
+		rtt:        snap.RTTEWMA,
+		jitter:     snap.JitterEWMA,
+		mult:       mult,
+		costFactor: factor,
+	}
 }
 
 func decayStats(st *NodeStats, now time.Time) {
