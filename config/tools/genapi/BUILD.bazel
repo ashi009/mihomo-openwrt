@@ -1,28 +1,12 @@
 load("@rules_go//go:def.bzl", "go_binary")
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
-exports_files(["genapi.bzl"])
+exports_files(
+    ["update.sh"],
+    visibility = ["//config:__subpackages__"],
+)
 
 go_binary(
     name = "genapi",
     srcs = ["main.go"],
-    visibility = ["//visibility:public"],
-)
-
-sh_binary(
-    name = "update",
-    srcs = ["update.sh"],
-    args = [
-        "$(location //config/lib/api:config_gen)",
-        "config/lib/api/config.libsonnet",
-        "$(location //config/lib/api:proxy_gen)",
-        "config/lib/api/proxy.libsonnet",
-        "$(location //config/lib/api:rule_gen)",
-        "config/lib/api/rule.libsonnet",
-    ],
-    data = [
-        "//config/lib/api:config_gen",
-        "//config/lib/api:proxy_gen",
-        "//config/lib/api:rule_gen",
-    ],
+    visibility = ["//config:__subpackages__"],
 )

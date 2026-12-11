@@ -1,4 +1,5 @@
-load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library", "jsonnet_to_json")
 
 jsonnet_library(
     name = "mihomo",
@@ -10,3 +11,26 @@ jsonnet_library(
         "//config/lib/api:rule",
     ],
 )
+
+TESTS = [
+    "config",
+    "groups",
+    "native_capture",
+    "providers",
+    "tailnet",
+]
+
+[jsonnet_to_json(
+    name = "_%s_test_json" % name,
+    testonly = True,
+    src = "testdata/%s.jsonnet" % name,
+    outs = ["testdata/%s.json" % name],
+    deps = [":mihomo"],
+) for name in TESTS]
+
+[diff_test(
+    name = "%s_golden_test" % name,
+    size = "small",
+    file1 = ":_%s_test_json" % name,
+    file2 = "testdata/%s.json.golden" % name,
+) for name in TESTS]

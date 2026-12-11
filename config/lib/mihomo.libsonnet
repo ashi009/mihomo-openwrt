@@ -618,10 +618,7 @@ local Config = {
     if k != 'dns' && k != 'sniffer' && k != 'tun' && captureRaw[k] != null
   },
 
-  local baseDns =
-    if vars.dns == null then {}
-    else if std.objectHasAll(vars.dns, 'mihomo_') then vars.dns.mihomo_
-    else (DNS + vars.dns).mihomo_,
+  local baseDns = if vars.dns == null then {} else vars.dns.mihomo_,
   local mergedDnsBase = nonNull(baseDns) + (if vars.capture != null then nonNull(captureRaw.dns) else {}),
   local mergedDns = configApi.DNS + mergedDnsBase + (
     if vars.tailnet != null then {
@@ -630,16 +627,10 @@ local Config = {
     } else {}
   ),
 
-  local baseTun =
-    if vars.tun == null then {}
-    else if std.objectHasAll(vars.tun, 'mihomo_') then vars.tun.mihomo_
-    else (Tun + vars.tun).mihomo_,
+  local baseTun = if vars.tun == null then {} else vars.tun.mihomo_,
   local mergedTun = (if vars.capture != null then nonNull(captureRaw.tun) else {}) + nonNull(baseTun),
 
-  local baseSniffer =
-    if vars.sniffer == null then {}
-    else if std.objectHasAll(vars.sniffer, 'mihomo_') then vars.sniffer.mihomo_
-    else (Sniffer + vars.sniffer).mihomo_,
+  local baseSniffer = if vars.sniffer == null then {} else vars.sniffer.mihomo_,
   local mergedSniffer = nonNull(baseSniffer) + (if vars.capture != null then nonNull(captureRaw.sniffer) else {}),
 
   local topGeneral = nonNull({

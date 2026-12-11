@@ -2,6 +2,16 @@
 
 load("@rules_go//go:def.bzl", "GoInfo")
 
+def _linux_go_transition_impl(settings, attr):
+    _ = settings, attr
+    return {"//command_line_option:platforms": "@rules_go//go/toolchain:linux_arm64"}
+
+_linux_go_transition = transition(
+    implementation = _linux_go_transition_impl,
+    inputs = [],
+    outputs = ["//command_line_option:platforms"],
+)
+
 def _genapi_schema_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out)
     go_srcs = [
@@ -29,6 +39,7 @@ genapi_schema = rule(
     implementation = _genapi_schema_impl,
     attrs = {
         "go_libs": attr.label_list(
+            cfg = _linux_go_transition,
             mandatory = True,
             providers = [GoInfo],
         ),

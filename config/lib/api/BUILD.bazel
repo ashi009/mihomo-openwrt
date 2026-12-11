@@ -1,73 +1,53 @@
 load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//config/tools/genapi:genapi.bzl", "genapi_schema")
 
-genapi_schema(
-    name = "config_gen",
-    go_libs = [
+SCHEMAS = {
+    "config": [
         "@com_github_metacubex_mihomo//config",
         "@com_github_metacubex_sing_tun//:sing-tun",
         "//native/component/tailnet",
     ],
-    out = "config.generated.libsonnet",
-    spec = "config_spec.json",
-    visibility = ["//config/tools/genapi:__pkg__"],
-)
-
-genapi_schema(
-    name = "proxy_gen",
-    go_libs = [
+    "proxy": [
         "@com_github_metacubex_mihomo//adapter/outbound",
         "@com_github_metacubex_mihomo//adapter/outboundgroup",
         "@com_github_metacubex_mihomo//adapter/provider",
     ],
-    out = "proxy.generated.libsonnet",
-    spec = "proxy_spec.json",
-    visibility = ["//config/tools/genapi:__pkg__"],
-)
-
-genapi_schema(
-    name = "rule_gen",
-    go_libs = [
+    "rule": [
         "@com_github_metacubex_mihomo//rules/provider",
     ],
-    out = "rule.generated.libsonnet",
-    spec = "rule_spec.json",
-    visibility = ["//config/tools/genapi:__pkg__"],
-)
+}
 
-jsonnet_library(
-    name = "config",
-    srcs = ["config.libsonnet"],
-    visibility = ["//config/lib:__subpackages__"],
-)
+[genapi_schema(
+    name = "_%s_gen" % name,
+    go_libs = libs,
+    out = "%s.generated.libsonnet" % name,
+    spec = "%s_spec.json" % name,
+) for name, libs in SCHEMAS.items()]
 
-jsonnet_library(
-    name = "proxy",
-    srcs = ["proxy.libsonnet"],
-    visibility = ["//config/lib:__subpackages__"],
-)
+[jsonnet_library(
+    name = name,
+    srcs = ["%s.libsonnet" % name],
+    visibility = ["//config/lib:__pkg__"],
+) for name in SCHEMAS]
 
-jsonnet_library(
-    name = "rule",
-    srcs = ["rule.libsonnet"],
-    visibility = ["//config/lib:__subpackages__"],
-)
+[diff_test(
+    name = "%s_schema_test" % name,
+    file1 = ":_%s_gen" % name,
+    file2 = "%s.libsonnet" % name,
+) for name in SCHEMAS]
 
-diff_test(
-    name = "config_schema_test",
-    file1 = ":config_gen",
-    file2 = "config.libsonnet",
-)
-
-diff_test(
-    name = "proxy_schema_test",
-    file1 = ":proxy_gen",
-    file2 = "proxy.libsonnet",
-)
-
-diff_test(
-    name = "rule_schema_test",
-    file1 = ":rule_gen",
-    file2 = "rule.libsonnet",
+sh_binary(
+    name = "update",
+    srcs = ["//config/tools/genapi:update.sh"],
+    args = [
+        arg
+        for name in SCHEMAS
+        for arg in [
+            "$(location :_%s_gen)" % name,
+            "config/lib/api/%s.libsonnet" % name,
+        ]
+    ],
+    data = [":_%s_gen" % name for name in SCHEMAS],
 )
