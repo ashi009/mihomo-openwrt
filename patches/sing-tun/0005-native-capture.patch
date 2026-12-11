@@ -9,11 +9,14 @@ new file mode 100644
 index 0000000..1111111
 --- /dev/null
 +++ b/capture_dns_linux.go
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,108 @@
++//go:build linux
++
 +package tun
 +
 +import (
 +	"net/netip"
++	"sync"
 +	"time"
 +
 +	"github.com/metacubex/nftables"
@@ -24,12 +27,43 @@ index 0000000..1111111
 +	dnsCaptureSet = "dns4_capture"
 +)
 +
++var (
++	captureDNSMu   sync.Mutex
++	captureDNSConn *nftables.Conn
++)
++
++func acquireCaptureDNSConnLocked() (*nftables.Conn, error) {
++	if captureDNSConn != nil {
++		return captureDNSConn, nil
++	}
++	conn, err := nftables.New()
++	if err != nil {
++		return nil, err
++	}
++	captureDNSConn = conn
++	return conn, nil
++}
++
++func resetCaptureDNSConnLocked() {
++	if captureDNSConn != nil {
++		_ = captureDNSConn.CloseLasting()
++		captureDNSConn = nil
++	}
++}
++
 +func captureDNSSet(table *nftables.Table, name string) *nftables.Set {
 +	return &nftables.Set{Table: table, Name: name, KeyType: nftables.TypeIPAddr, HasTimeout: true}
 +}
 +
 +// UpdateCaptureDNS publishes one DNS answer before its addresses reach the client.
 +func UpdateCaptureDNS(tableName string, ttls map[netip.Addr]uint32, direct bool) error {
++	captureDNSMu.Lock()
++	defer captureDNSMu.Unlock()
++
++	nft, err := acquireCaptureDNSConnLocked()
++	if err != nil {
++		return err
++	}
 +	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
 +	target, other := captureDNSSet(table, dnsCaptureSet), captureDNSSet(table, dnsDirectSet)
 +	if direct {
@@ -44,29 +78,45 @@ index 0000000..1111111
 +		keys = append(keys, nftables.SetElement{Key: ip.AsSlice()})
 +		values = append(values, nftables.SetElement{Key: ip.AsSlice(), Timeout: time.Duration(ttl) * time.Second})
 +	}
-+	nft := &nftables.Conn{}
 +	// Older OpenWrt kernels have neither destroy-element nor TTL refresh on
 +	// add. Ensure each key exists before deleting it, all in one transaction.
 +	for _, set := range []*nftables.Set{other, target} {
 +		if err := nft.SetAddElements(set, values); err != nil {
++			resetCaptureDNSConnLocked()
 +			return err
 +		}
 +		if err := nft.SetDeleteElements(set, keys); err != nil {
++			resetCaptureDNSConnLocked()
 +			return err
 +		}
 +	}
 +	if err := nft.SetAddElements(target, values); err != nil {
++		resetCaptureDNSConnLocked()
 +		return err
 +	}
-+	return nft.Flush()
++	if err := nft.Flush(); err != nil {
++		resetCaptureDNSConnLocked()
++		return err
++	}
++	return nil
 +}
 +
 +// FlushCaptureDNSDirect clears cached direct-bypass IPs after a dynamic selector change.
 +func FlushCaptureDNSDirect(tableName string) error {
++	captureDNSMu.Lock()
++	defer captureDNSMu.Unlock()
++
++	nft, err := acquireCaptureDNSConnLocked()
++	if err != nil {
++		return err
++	}
 +	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
-+	nft := &nftables.Conn{}
 +	nft.FlushSet(captureDNSSet(table, dnsDirectSet))
-+	return nft.Flush()
++	if err := nft.Flush(); err != nil {
++		resetCaptureDNSConnLocked()
++		return err
++	}
++	return nil
 +}
 diff --git a/capture_dns_other.go b/capture_dns_other.go
 new file mode 100644

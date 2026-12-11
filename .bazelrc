@@ -4,6 +4,8 @@ build --workspace_status_command=scripts/bazel-status.sh
 build --stamp
 build --@rules_go//go/config:pure
 
+test:race --@rules_go//go/config:pure=false --@rules_go//go/config:race
+
 build:release --compilation_mode=opt --stamp
 
 build:linux_arm64 --platforms=@rules_go//go/toolchain:linux_arm64
