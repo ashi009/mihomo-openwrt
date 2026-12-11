@@ -1,4 +1,4 @@
-From 2bfc9d6d2638f8c14686aaf4bba663ba81948af2 Mon Sep 17 00:00:00 2001
+From 99bfd7e2e06632014fc5472013ef6c6b471693a6 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 05:55:33 +0800
 Subject: [PATCH] tun: retain the OpenWrt capture guard across service restarts

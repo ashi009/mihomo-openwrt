@@ -1,10 +1,16 @@
+From d8440e299c6e2bd521e8aa665f0fc8c4a3ac9ecd Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 18:08:47 +0800
 Subject: [PATCH] go_repository: apply patches before running Gazelle
 
 Run ctx.patch before Gazelle so patched Go files and imports are reflected in
 generated BUILD.bazel files, while keeping patch_cmds after Gazelle.
 ---
+ internal/go_repository.bzl | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
 diff --git a/internal/go_repository.bzl b/internal/go_repository.bzl
+index 540b7d4..f6c3dea 100644
 --- a/internal/go_repository.bzl
 +++ b/internal/go_repository.bzl
 @@ -12,7 +12,7 @@
@@ -34,7 +40,6 @@ diff --git a/internal/go_repository.bzl b/internal/go_repository.bzl
      build_file_names = ctx.attr.build_file_name.split(",")
      existing_build_file = ""
 @@ -411,8 +421,11 @@ def _go_repository_impl(ctx):
-         if ctx.attr.debug_mode and result.stderr:
              print("%s gazelle.stdout: %s" % (ctx.name, result.stdout))
              print("%s gazelle.stderr: %s" % (ctx.name, result.stderr))
  

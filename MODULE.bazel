@@ -9,7 +9,7 @@ bazel_dep(name = "rules_go", version = "0.65.0")
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
-    patches = ["//patches:rules_go/0001-gomips-constraints.patch"],
+    patches = ["//patches:rules_go/0001-constraints-support-GOMIPS-and-GOMIPS64-platform-con.patch"],
     version = "0.65.0",
 )
 
@@ -17,7 +17,7 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 single_version_override(
     module_name = "gazelle",
     patch_strip = 1,
-    patches = ["//patches:gazelle/0001-apply-patches-before-gazelle.patch"],
+    patches = ["//patches:gazelle/0001-go_repository-apply-patches-before-running-Gazelle.patch"],
     version = "0.54.0",
 )
 
@@ -102,15 +102,15 @@ go_deps.from_file(go_mod = "//:go.mod")
 go_deps.archive_override(
     patch_strip = 1,
     patches = [
-        "//patches:mihomo-portable/0001-observe-address-answer-ttls.patch",
-        "//patches:mihomo-portable/0002-sniff-overlapping-redir-host-mappings.patch",
-        "//patches:mihomo/0001-config.patch",
-        "//patches:mihomo/0002-lifecycle.patch",
-        "//patches:mihomo/0003-capture-policy.patch",
-        "//patches:mihomo/0004-service-lifecycle.patch",
-        "//patches:mihomo/0005-dns-capture-decisions.patch",
-        "//patches:mihomo/0006-slim.patch",
-        "//patches:mihomo/0007-smart-group.patch",
+        "//patches:mihomo-portable/0001-dns-collect-address-answers-with-their-effective-TTL.patch",
+        "//patches:mihomo-portable/0002-sniffer-sniff-overlapping-redir-host-mappings.patch",
+        "//patches:mihomo/0001-config-load-native-tailnet-settings.patch",
+        "//patches:mihomo/0002-executor-apply-and-stop-the-native-tailnet-backend.patch",
+        "//patches:mihomo/0003-listener-pass-the-scoped-capture-policy-to-sing-tun.patch",
+        "//patches:mihomo/0004-main-supervise-native-service-ownership-and-startup.patch",
+        "//patches:mihomo/0005-capture-rule-driven-DNS-bypass-Capture-Wins-and-sele.patch",
+        "//patches:mihomo/0006-build-slim-add-slim_-replacements-and-gazelle-exclud.patch",
+        "//patches:mihomo/0007-feat-smart-replace-fork-smart-with-native-SRE-smart-.patch",
     ],
     path = "github.com/metacubex/mihomo",
     sha256 = "e9f8a914d0bbf8d2ef08e0c88e51586ca5f4ad08b324ddce8c5e93c2541ce06e",
@@ -120,26 +120,26 @@ go_deps.archive_override(
 go_deps.module_override(
     patch_strip = 1,
     patches = [
-        "//patches:sing-tun/0001-capture-policy.patch",
-        "//patches:sing-tun/0002-package-firewall.patch",
-        "//patches:sing-tun/0003-persistent-capture.patch",
-        "//patches:sing-tun/0004-native-capture.patch",
+        "//patches:sing-tun/0001-tun-scope-automatic-routing-to-the-capture-policy.patch",
+        "//patches:sing-tun/0002-tun-defer-fw4-permissions-to-APK-script-managed-zone.patch",
+        "//patches:sing-tun/0003-tun-retain-the-OpenWrt-capture-guard-across-service-.patch",
+        "//patches:sing-tun/0004-tun-add-native-capture-policy-DNS-sets-and-slim-MIPS.patch",
     ],
     path = "github.com/metacubex/sing-tun",
 )
 go_deps.module_override(
     patch_strip = 1,
     patches = [
-        "//patches:tailscale/0001-native-injected-packets.patch",
-        "//patches:tailscale/0002-embedding-dns.patch",
-        "//patches:tailscale/0003-lowmem-batch-size.patch",
+        "//patches:tailscale/0001-tstun-allow-injected-packets-without-netstack.patch",
+        "//patches:tailscale/0002-net-add-an-embedding-DNS-lookup-hook.patch",
+        "//patches:tailscale/0003-net-batching-lower-MaximumWriteBatchSize-to-64.patch",
     ],
     path = "tailscale.com",
 )
 go_deps.module_override(
     patch_strip = 1,
     patches = [
-        "//patches:wireguard/0001-lowmem-batch-size.patch",
+        "//patches:wireguard/0001-device-conn-lower-batch-and-queue-sizes-for-low-memo.patch",
     ],
     path = "github.com/tailscale/wireguard-go",
 )

@@ -1,4 +1,4 @@
-From 5a560055fc3bf237c5ec7c0292d5eba9cc88daea Mon Sep 17 00:00:00 2001
+From f68e294175b5e3444312147ea81aff93f78b00e3 Mon Sep 17 00:00:00 2001
 From: ashi009 <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 23:33:19 +0800
 Subject: [PATCH] tun: defer fw4 permissions to APK-script-managed zones

@@ -1,4 +1,4 @@
-From 0b27d0cc17fd0a26b0b4657f24ee76a5fa42c250 Mon Sep 17 00:00:00 2001
+From 84ad00e167300812f15cd7626247b904bb367642 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 07:47:15 +0800
 Subject: [PATCH] feat(smart): replace fork smart with native SRE smart group
@@ -9,10 +9,10 @@ Subject: [PATCH] feat(smart): replace fork smart with native SRE smart group
  adapter/outboundgroup/smart.go  | 339 ++++++++++++++++++++++++++++++++
  adapter/outboundgroup/util.go   |   2 +
  constant/adapters.go            |   4 +
- hub/executor/executor.go        |  14 ++
- hub/route/cache.go              |  22 ++
+ hub/executor/executor.go        |  27 +++
+ hub/route/cache.go              |  21 ++
  hub/route/groups.go             |  31 +++
- 7 files changed, 437 insertions(+)
+ 7 files changed, 431 insertions(+)
  create mode 100644 adapter/outboundgroup/smart.go
 
 diff --git a/adapter/outboundgroup/parser.go b/adapter/outboundgroup/parser.go
@@ -35,7 +35,7 @@ index e97f8da..eb6e3d3 100644
  	}
 diff --git a/adapter/outboundgroup/smart.go b/adapter/outboundgroup/smart.go
 new file mode 100644
-index 0000000..4a641e6
+index 0000000..b73936b
 --- /dev/null
 +++ b/adapter/outboundgroup/smart.go
 @@ -0,0 +1,339 @@
@@ -425,7 +425,7 @@ index 9b0b70c..dd4e14f 100644
  		return "Unknown"
  	}
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index eceda8b..e420dab 100644
+index b66c299..027a71d 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
 @@ -92,6 +92,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
@@ -436,7 +436,7 @@ index eceda8b..e420dab 100644
  	tunnel.OnSuspend()
  
  	ca.ResetCertificate()
-@@ -105,6 +106,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
+@@ -104,6 +105,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
  	updateExperimental(cfg.Experimental)
  	updateUsers(cfg.Users)
  	updateProxies(cfg.Proxies, cfg.Providers)
@@ -478,7 +478,7 @@ index eceda8b..e420dab 100644
  	listener.Cleanup()
  	tproxy.CleanupTProxyIPTables()
 diff --git a/hub/route/cache.go b/hub/route/cache.go
-index f2eda53..3f169e4 100644
+index f2eda53..40b826a 100644
 --- a/hub/route/cache.go
 +++ b/hub/route/cache.go
 @@ -1,7 +1,11 @@
@@ -501,7 +501,7 @@ index f2eda53..3f169e4 100644
  	r.Post("/dns/flush", flushDnsCache)
  	return r
  }
-@@ -29,3 +35,19 @@ func flushDnsCache(w http.ResponseWriter, r *http.Request) {
+@@ -29,3 +34,19 @@ func flushDnsCache(w http.ResponseWriter, r *http.Request) {
  	resolver.ClearCache()
  	render.NoContent(w, r)
  }
@@ -579,6 +579,3 @@ index 5d5e5b8..faab56e 100644
 +		"weights": result,
 +	})
 +}
--- 
-2.51.0
-

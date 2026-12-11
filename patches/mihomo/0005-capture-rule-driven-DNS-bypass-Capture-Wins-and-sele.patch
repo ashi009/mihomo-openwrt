@@ -1,4 +1,4 @@
-From a0ba68671fad4ee17637cbf76107204ad5e1ec21 Mon Sep 17 00:00:00 2001
+From cfe5b378071db9e1eed542e32d34eb5916cae93a Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 15:54:08 +0800
 Subject: [PATCH] capture: rule-driven DNS bypass, Capture-Wins, and selector
@@ -9,14 +9,14 @@ replies, enforce Capture-Wins on shared CDN IPs, evaluate rule-driven
 DNS bypass via tunnel.MatchDomainDirect, and flush resolver/@dns4_direct
 on dynamic Selector switches.
 ---
- config/config.go          |  20 +++++++
- dns/capture.go            | 107 ++++++++++++++++++++++++++++++++++++++
- dns/capture_test.go       | 114 ++++++++++++++++++++++++++++++++++++++++
- dns/resolver.go           |  21 ++++++--
- hub/executor/executor.go  |  46 ++++++++++++++++-
+ config/config.go          |  20 ++++++
+ dns/capture.go            | 107 ++++++++++++++++++++++++++++++++
+ dns/capture_test.go       | 114 ++++++++++++++++++++++++++++++++++
+ dns/resolver.go           |  21 +++++--
+ hub/executor/executor.go  |  46 ++++++++++++++
  hub/route/proxies.go      |   2 +
- tunnel/dns_bypass.go      | 121 ++++++++++++++++++++++++++++++++++++++
- tunnel/dns_bypass_test.go | 126 ++++++++++++++++++++++++++++++++++++++++
+ tunnel/dns_bypass.go      | 121 ++++++++++++++++++++++++++++++++++++
+ tunnel/dns_bypass_test.go | 126 ++++++++++++++++++++++++++++++++++++++
  8 files changed, 551 insertions(+), 6 deletions(-)
  create mode 100644 dns/capture.go
  create mode 100644 dns/capture_test.go
@@ -24,17 +24,20 @@ on dynamic Selector switches.
  create mode 100644 tunnel/dns_bypass_test.go
 
 diff --git a/config/config.go b/config/config.go
-index 6ef0920..59ea779 100644
+index f24e69c..c98c1f6 100644
 --- a/config/config.go
 +++ b/config/config.go
-@@ -153,4 +153,6 @@ type NTP struct {
+@@ -147,6 +147,8 @@ type NTP struct {
+ 
  // DNS config
  type DNS struct {
 +	CaptureBypass         P.RuleProvider
 +	CaptureBypassRules    bool
  	Enable                bool
  	PreferH3              bool
-@@ -747,4 +749,22 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	IPv6                  bool
+@@ -732,6 +734,24 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	if err != nil {
  		return nil, err
  	}
 +	if policy := rawCfg.Tun.CapturePolicy; rawCfg.Tun.Enable && policy != nil {
@@ -57,9 +60,10 @@ index 6ef0920..59ea779 100644
 +	}
  	config.DNS = dnsCfg
  
+ 	err = parseTun(rawCfg.Tun, dnsCfg, config.General)
 diff --git a/dns/capture.go b/dns/capture.go
 new file mode 100644
-index 0000000..f37b9a6
+index 0000000..c91af3c
 --- /dev/null
 +++ b/dns/capture.go
 @@ -0,0 +1,107 @@
@@ -172,7 +176,7 @@ index 0000000..f37b9a6
 +}
 diff --git a/dns/capture_test.go b/dns/capture_test.go
 new file mode 100644
-index 0000000..e6b734c
+index 0000000..1bea2c3
 --- /dev/null
 +++ b/dns/capture_test.go
 @@ -0,0 +1,114 @@
@@ -351,16 +355,18 @@ index b8742f2..b852176 100644
  	r.defaultResolver = defaultResolver
  	rs.Resolver = r
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 0970ef4..519ac9e 100644
+index d178006..b66c299 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -43,4 +43,5 @@ import (
+@@ -41,6 +41,7 @@ import (
+ 	"github.com/metacubex/mihomo/log"
  	"github.com/metacubex/mihomo/ntp/ntp"
  	"github.com/metacubex/mihomo/tunnel"
 +	"github.com/metacubex/sing-tun"
  )
  
-@@ -262,6 +263,19 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+ var mux sync.Mutex
+@@ -260,6 +261,19 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  		return dns.ReCreateServer("", nil, nil)
  	}
  
@@ -380,7 +386,7 @@ index 0970ef4..519ac9e 100644
  	ipv6 := c.IPv6 && generalIPv6
  	r := dns.NewResolver(dns.Config{
  		Main:                 c.NameServer,
-@@ -273,6 +287,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+@@ -271,6 +285,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  		FallbackLazyQuery:    c.FallbackLazyQuery,
  		Default:              c.DefaultNameserver,
  		Policy:               c.NameServerPolicy,
@@ -389,7 +395,7 @@ index 0970ef4..519ac9e 100644
  		ProxyServer:          c.ProxyServerNameserver,
  		ProxyServerPolicy:    c.ProxyServerPolicy,
  		DirectServer:         c.DirectNameServer,
-@@ -298,4 +314,34 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+@@ -296,6 +312,36 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  	}
  
  	s := dns.NewService(r, m)
@@ -425,6 +431,7 @@ index 0970ef4..519ac9e 100644
 +	}
  
  	resolver.DefaultResolver = r
+ 	resolver.DefaultHostMapper = m
 diff --git a/hub/route/proxies.go b/hub/route/proxies.go
 index e8623b5..613f0b9 100644
 --- a/hub/route/proxies.go
@@ -447,7 +454,7 @@ index e8623b5..613f0b9 100644
  	}
 diff --git a/tunnel/dns_bypass.go b/tunnel/dns_bypass.go
 new file mode 100644
-index 0000000..d039dd9
+index 0000000..cf7c98e
 --- /dev/null
 +++ b/tunnel/dns_bypass.go
 @@ -0,0 +1,121 @@
@@ -574,7 +581,7 @@ index 0000000..d039dd9
 +}
 diff --git a/tunnel/dns_bypass_test.go b/tunnel/dns_bypass_test.go
 new file mode 100644
-index 0000000..2a9332e
+index 0000000..1c12c1b
 --- /dev/null
 +++ b/tunnel/dns_bypass_test.go
 @@ -0,0 +1,126 @@
@@ -704,5 +711,3 @@ index 0000000..2a9332e
 +		t.Fatalf("expected after-ip.test stopped at cn-ip barrier -> (false, false), got (%v, %v)", direct, decided)
 +	}
 +}
--- 
-2.51.0

@@ -1,14 +1,31 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From dffaa6b5a1e64823438f8ebff6ded7574f4cb86b Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 18:25:00 +0800
-Subject: [PATCH] tun: add native capture policy, DNS sets, and slim MIPStack stub
+Subject: [PATCH] tun: add native capture policy, DNS sets, and slim MIPStack
+ stub
 
 Implement the capture policy, provider set exclusions, DNS bypass sets,
 interface prefix lookup, and stub out MIPStack to keep router builds slim.
 ---
+ capture_dns_linux.go    | 108 ++++++++++++++++
+ capture_dns_other.go    |  16 +++
+ capture_guard_linux.go  |  86 ++++++++++++
+ capture_policy.go       |  92 +++++++++++++
+ capture_policy_linux.go | 280 ++++++++++++++++++++++++++++++++++++++++
+ interface_prefixes.go   |  46 +++++++
+ slim_mipstack_stub.go   |   8 ++
+ 7 files changed, 636 insertions(+)
+ create mode 100644 capture_dns_linux.go
+ create mode 100644 capture_dns_other.go
+ create mode 100644 capture_guard_linux.go
+ create mode 100644 capture_policy.go
+ create mode 100644 capture_policy_linux.go
+ create mode 100644 interface_prefixes.go
+ create mode 100644 slim_mipstack_stub.go
+
 diff --git a/capture_dns_linux.go b/capture_dns_linux.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..2338ba0
 --- /dev/null
 +++ b/capture_dns_linux.go
 @@ -0,0 +1,108 @@
@@ -122,7 +139,7 @@ index 0000000..1111111
 +}
 diff --git a/capture_dns_other.go b/capture_dns_other.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..1b7ec0a
 --- /dev/null
 +++ b/capture_dns_other.go
 @@ -0,0 +1,16 @@
@@ -144,7 +161,7 @@ index 0000000..1111111
 +}
 diff --git a/capture_guard_linux.go b/capture_guard_linux.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..73057dd
 --- /dev/null
 +++ b/capture_guard_linux.go
 @@ -0,0 +1,86 @@
@@ -236,7 +253,7 @@ index 0000000..1111111
 +}
 diff --git a/capture_policy.go b/capture_policy.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..6736421
 --- /dev/null
 +++ b/capture_policy.go
 @@ -0,0 +1,92 @@
@@ -334,7 +351,7 @@ index 0000000..1111111
 +}
 diff --git a/capture_policy_linux.go b/capture_policy_linux.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..f9d516d
 --- /dev/null
 +++ b/capture_policy_linux.go
 @@ -0,0 +1,280 @@
@@ -620,7 +637,7 @@ index 0000000..1111111
 +}
 diff --git a/interface_prefixes.go b/interface_prefixes.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..2b6b682
 --- /dev/null
 +++ b/interface_prefixes.go
 @@ -0,0 +1,46 @@
@@ -672,7 +689,7 @@ index 0000000..1111111
 +}
 diff --git a/slim_mipstack_stub.go b/slim_mipstack_stub.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..c8c14be
 --- /dev/null
 +++ b/slim_mipstack_stub.go
 @@ -0,0 +1,8 @@
@@ -684,5 +701,3 @@ index 0000000..1111111
 +	}
 +	return NewSystem(options)
 +}
--- 
-2.51.0

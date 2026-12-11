@@ -1,4 +1,4 @@
-From 36e319ee172eb8d6791f23233923502573f065fd Mon Sep 17 00:00:00 2001
+From fb190508a0b1996052a75c4effd43dd4240cfc76 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 23:48:41 +0800
 Subject: [PATCH] sniffer: sniff overlapping redir-host mappings
@@ -98,10 +98,10 @@ index 3f5180e..4fa24f6 100644
  
  func NewDispatcher(snifferConfig *Config) (*Dispatcher, error) {
 diff --git a/config/config.go b/config/config.go
-index f252a26..1e1bf72 100644
+index cc8c101..ddf7b0c 100644
 --- a/config/config.go
 +++ b/config/config.go
-@@ -167,6 +167,7 @@ type DNS struct {
+@@ -162,6 +162,7 @@ type DNS struct {
  	DefaultNameserver     []dns.NameServer
  	CacheAlgorithm        string
  	CacheMaxSize          int
@@ -109,7 +109,7 @@ index f252a26..1e1bf72 100644
  	FakeIPRange           netip.Prefix
  	FakeIPPool            *fakeip.Pool
  	FakeIPRange6          netip.Prefix
-@@ -380,16 +381,17 @@ type RawGeoXUrl struct {
+@@ -373,16 +374,17 @@ type RawGeoXUrl struct {
  }
  
  type RawSniffer struct {
@@ -137,7 +137,7 @@ index f252a26..1e1bf72 100644
  
  	Sniff map[string]RawSniffingConfig `yaml:"sniff" json:"sniff"`
  }
-@@ -762,6 +764,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+@@ -748,6 +750,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -145,7 +145,7 @@ index f252a26..1e1bf72 100644
  
  	elapsedTime := time.Since(startTime) / time.Millisecond                     // duration in ms
  	log.Infoln("Initial configuration complete, total time: %dms", elapsedTime) //Segment finished in xxm
-@@ -1792,9 +1795,10 @@ func parseTuicServer(rawTuic RawTuicServer, general *General) error {
+@@ -1773,9 +1776,10 @@ func parseTuicServer(rawTuic RawTuicServer, general *General) error {
  
  func parseSniffer(snifferRaw RawSniffer, ruleProviders map[string]P.RuleProvider) (*sniffer.Config, error) {
  	snifferConfig := &sniffer.Config{
@@ -160,13 +160,10 @@ index f252a26..1e1bf72 100644
  	loadSniffer := make(map[snifferTypes.Type]sniffer.SnifferConfig)
  
 diff --git a/constant/metadata.go b/constant/metadata.go
-index 7c9751b..eeea762 100644
+index 76d1e0e..3f23d2e 100644
 --- a/constant/metadata.go
 +++ b/constant/metadata.go
-@@ -201,9 +201,10 @@ type Metadata struct {
- 	InIP         netip.Addr `json:"inboundIP"`
- 	InPort       uint16     `json:"inboundPort,string"` // `,string` is used to compatible with old version json output
- 	InName       string     `json:"inboundName"`
+@@ -204,6 +204,7 @@ type Metadata struct {
  	InUser       string     `json:"inboundUser"`
  	RematchName  string     `json:"rematchName"`
  	Host         string     `json:"host"`
@@ -273,7 +270,7 @@ index 0000000..f17fc40
 +	check(30, "", false)
 +}
 diff --git a/dns/enhancer.go b/dns/enhancer.go
-index 9cf3e19..eadebf0 100644
+index 9cf3e19..7c5f9cc 100644
 --- a/dns/enhancer.go
 +++ b/dns/enhancer.go
 @@ -2,7 +2,9 @@ package dns
@@ -430,10 +427,10 @@ index 944e570..3f6e904 100644
    # parse-pure-ip: false
    # 是否使用嗅探结果作为实际访问，默认 true
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 8b64e4f..908a119 100644
+index 796face..9eb587b 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -270,6 +270,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
+@@ -265,6 +265,8 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
  		CacheMaxSize:         c.CacheMaxSize,
  	})
  	m := dns.NewEnhancer(dns.EnhancerConfig{
@@ -443,10 +440,10 @@ index 8b64e4f..908a119 100644
  		EnhancedMode:  c.EnhancedMode,
  		FakeIPPool:    c.FakeIPPool,
 diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
-index b87b7b2..5cc1cb7 100644
+index 86dbc14..761139a 100644
 --- a/tunnel/tunnel.go
 +++ b/tunnel/tunnel.go
-@@ -292,8 +292,9 @@ func needLookupIP(metadata *C.Metadata) bool {
+@@ -289,8 +289,9 @@ func needLookupIP(metadata *C.Metadata) bool {
  func preHandleMetadata(metadata *C.Metadata) error {
  	// preprocess enhanced-mode metadata
  	if needLookupIP(metadata) {
@@ -458,6 +455,3 @@ index b87b7b2..5cc1cb7 100644
  			metadata.Host = host
  			metadata.DNSMode = C.DNSMapping
  			if resolver.IsFakeIP(metadata.DstIP) {
--- 
-2.51.0
-

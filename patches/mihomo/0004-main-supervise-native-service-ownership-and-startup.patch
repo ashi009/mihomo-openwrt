@@ -1,4 +1,4 @@
-From f33c23fadba1cb1f9016f61a76dcda35a4433342 Mon Sep 17 00:00:00 2001
+From 3648d3980a54cf8e28f81a6cc75770f65d7c5a13 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 05:48:18 +0800
 Subject: [PATCH] main: supervise native service ownership and startup
@@ -12,9 +12,9 @@ before exiting on native backend or capture failure so procd can retry.
 Keep ownership and cleanup implementation in component/native.
 ---
  dns/server.go            | 82 +++++++++++++++-------------------------
- hub/executor/executor.go | 21 +++++++----
+ hub/executor/executor.go | 19 +++++++---
  main.go                  | 19 ++++++++++
- 3 files changed, 64 insertions(+), 58 deletions(-)
+ 3 files changed, 64 insertions(+), 56 deletions(-)
 
 diff --git a/dns/server.go b/dns/server.go
 index d476c29..68a3b18 100644
@@ -123,10 +123,10 @@ index d476c29..68a3b18 100644
 +	return nil
  }
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 6d9863a..96a5b8b 100644
+index d0c7514..d178006 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -109,10 +109,20 @@ func ApplyConfig(cfg *config.Config, force bool) {
+@@ -107,10 +107,20 @@ func ApplyConfig(cfg *config.Config, force bool) {
  	updateSniffer(cfg.Sniffer)
  	updateHosts(cfg.Hosts)
  	updateGeneral(cfg.General, true)
@@ -148,7 +148,7 @@ index 6d9863a..96a5b8b 100644
  	updateIPTables(cfg)
  	updateTunnels(cfg.Tunnels)
  
-@@ -245,15 +255,14 @@ func updateNTP(c *config.NTP) {
+@@ -240,15 +250,14 @@ func updateNTP(c *config.NTP) {
  	}
  }
  
@@ -166,7 +166,7 @@ index 6d9863a..96a5b8b 100644
  	}
  
  	ipv6 := c.IPv6 && generalIPv6
-@@ -310,7 +319,7 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
+@@ -307,7 +316,7 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
  
  	lc := inbound.NewListenConfig()
  	lc.SetRouteMark(c.ListenRoutingMark)
@@ -176,7 +176,7 @@ index 6d9863a..96a5b8b 100644
  
  func updateHosts(tree *trie.DomainTrie[resolver.HostValue]) {
 diff --git a/main.go b/main.go
-index 1c162f4..7199e72 100644
+index 972caf8..e2856ca 100644
 --- a/main.go
 +++ b/main.go
 @@ -19,6 +19,7 @@ import (

@@ -1,8 +1,19 @@
+From 885ad407b96ee48cbc722a38a87a12031c4a34aa Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:26:32 +0800
 Subject: [PATCH] constraints: support GOMIPS and GOMIPS64 platform constraints
 
 Upstream PR: https://github.com/bazel-contrib/rules_go/pull/4837 (issue #4835)
 ---
+ BUILD.bazel                       | 10 ++++++++++
+ go/BUILD.bazel                    |  2 ++
+ go/constraints/mips/BUILD.bazel   | 28 ++++++++++++++++++++++++++++
+ go/constraints/mips64/BUILD.bazel | 28 ++++++++++++++++++++++++++++
+ go/private/context.bzl            | 14 ++++++++++++++
+ 5 files changed, 82 insertions(+)
+ create mode 100644 go/constraints/mips/BUILD.bazel
+ create mode 100644 go/constraints/mips64/BUILD.bazel
+
 diff --git a/BUILD.bazel b/BUILD.bazel
 index 360e100..ec54ec2 100644
 --- a/BUILD.bazel
@@ -106,10 +117,10 @@ index 0000000..e3e49dd
 +    visibility = ["//visibility:public"],
 +)
 diff --git a/go/private/context.bzl b/go/private/context.bzl
-index 91fe650..436de79 100644
+index 3fb201b..7c8104c 100644
 --- a/go/private/context.bzl
 +++ b/go/private/context.bzl
-@@ -595,6 +595,8 @@ default_go_config_info = GoConfigInfo(
+@@ -566,6 +566,8 @@ default_go_config_info = GoConfigInfo(
      gc_goopts = [],
      amd64 = None,
      arm = None,
@@ -118,7 +129,7 @@ index 91fe650..436de79 100644
      pgoprofile = None,
      export_stdlib = False,
  )
-@@ -743,6 +745,14 @@ def go_context(
+@@ -713,6 +715,14 @@ def go_context(
      if mode.arm:
          env["GOARM"] = mode.arm
  
@@ -133,7 +144,7 @@ index 91fe650..436de79 100644
      if cgo_context_info:
          env.update(cgo_context_info.env)
          cgo_tools = cgo_context_info.cgo_tools
-@@ -1139,6 +1149,8 @@ def _go_config_impl(ctx):
+@@ -1110,6 +1120,8 @@ def _go_config_impl(ctx):
          gc_goopts = ctx.attr.gc_goopts[BuildSettingInfo].value,
          amd64 = ctx.attr.amd64,
          arm = ctx.attr.arm,
@@ -142,7 +153,7 @@ index 91fe650..436de79 100644
          pgoprofile = pgoprofile,
          export_stdlib = ctx.attr.export_stdlib[BuildSettingInfo].value,
      )
-@@ -1193,6 +1205,8 @@ go_config = rule(
+@@ -1164,6 +1176,8 @@ go_config = rule(
          ),
          "amd64": attr.string(),
          "arm": attr.string(),
