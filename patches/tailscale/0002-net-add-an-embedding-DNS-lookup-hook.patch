@@ -1,4 +1,4 @@
-From 2c505bae2fb93b2729e5d63d9420c1c5b3e07d8a Mon Sep 17 00:00:00 2001
+From f68d99508fb8254649f48c8e9500b672318e2e0b Mon Sep 17 00:00:00 2001
 From: wwqgtxx <wwqgtxx@gmail.com>
 Date: Thu, 10 Dec 2026 17:29:22 +0800
 Subject: [PATCH] net: add an embedding DNS lookup hook
@@ -416,6 +416,3 @@ index 107f4c8..7ed6ac1 100644
  		DERPAppName:    conf.DERPAppName,
  		Metrics:        conf.Metrics,
  		ControlKnobs:   conf.ControlKnobs,
--- 
-2.51.0
-

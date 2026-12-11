@@ -63,7 +63,7 @@ func Cleanup(path string) error {
 		}
 		managed := cfg.Tun.CapturePolicy.PackageManagedTun(cfg.Tun.Device)
 		if managed {
-			if err := tun.SuspendCapture("mihomo"); err != nil {
+			if err := tun.SuspendCapture(tun.CaptureTableName); err != nil {
 				return err
 			}
 		} else {
@@ -74,7 +74,7 @@ func Cleanup(path string) error {
 			tables, err := nft.ListTables()
 			add(err)
 			for _, t := range tables {
-				if t.Name == "mihomo" && t.Family == nftables.TableFamilyINet {
+				if t.Name == tun.CaptureTableName && t.Family == nftables.TableFamilyINet {
 					nft.DelTable(t)
 					add(nft.Flush())
 				}

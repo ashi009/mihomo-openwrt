@@ -1,5 +1,5 @@
-From d63ad1fafaec804ed8e575dd65621ef2c92e32d3 Mon Sep 17 00:00:00 2001
-From: rebase <rebase@local>
+From 04086c2245999b9ff795dd6ef06434ce62a09df7 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 05:48:18 +0800
 Subject: [PATCH] listener: pass the scoped capture policy to sing-tun
 
@@ -17,7 +17,7 @@ The policy values remain in Jsonnet rather than in this hook.
  3 files changed, 43 insertions(+), 15 deletions(-)
 
 diff --git a/config/config.go b/config/config.go
-index 2a940e9..f591c55 100644
+index cf04c61..f24e69c 100644
 --- a/config/config.go
 +++ b/config/config.go
 @@ -4,6 +4,7 @@ import (
@@ -28,7 +28,7 @@ index 2a940e9..f591c55 100644
  	"net"
  	"net/netip"
  	"net/url"
-@@ -279,13 +280,14 @@ type RawNTP struct {
+@@ -274,13 +275,14 @@ type RawNTP struct {
  }
  
  type RawTun struct {
@@ -50,7 +50,7 @@ index 2a940e9..f591c55 100644
  
  	MTU        uint32 `yaml:"mtu" json:"mtu,omitempty"`
  	GSO        bool   `yaml:"gso" json:"gso,omitempty"`
-@@ -1712,6 +1714,21 @@ func parseIPV6(rawCfg *RawConfig) {
+@@ -1696,6 +1698,21 @@ func parseIPV6(rawCfg *RawConfig) {
  }
  
  func parseTun(rawTun RawTun, dns *DNS, general *General) error {
@@ -72,7 +72,7 @@ index 2a940e9..f591c55 100644
  	tunAddressPrefix := dns.FakeIPRange
  	if !tunAddressPrefix.IsValid() {
  		tunAddressPrefix = netip.MustParsePrefix("198.18.0.1/16")
-@@ -1719,6 +1736,7 @@ func parseTun(rawTun RawTun, dns *DNS, general *General) error {
+@@ -1703,6 +1720,7 @@ func parseTun(rawTun RawTun, dns *DNS, general *General) error {
  	tunAddressPrefix = netip.PrefixFrom(tunAddressPrefix.Addr(), 30)
  
  	general.Tun = LC.Tun{

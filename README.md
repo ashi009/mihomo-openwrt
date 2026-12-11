@@ -80,9 +80,9 @@ python3 scripts/provision-tailnet.py provision.json secrets/tailnet.key
 
 ## 开发与更新
 
-[PATCHES.md](PATCHES.md) 索引上游版本、独立补丁、Bazel 构建与 Linux 测试入口；
-补丁的原因和来源保留在各自文件头。构建与打补丁流程由 [MODULE.bazel](MODULE.bazel) 与
-[tags.bzl](tags.bzl) 声明，通过 `bazel build //:mihomo_linux_arm64` 构建，并由
+上游版本、补丁应用顺序与构建流程由 [MODULE.bazel](MODULE.bazel) 和
+[tags.bzl](tags.bzl) 声明，补丁的原因和来源保留在 [patches/](patches/) 各自文件头。
+通过 `bazel build //:mihomo_linux_arm64` 构建，并由
 `bazel test //...` 执行本地校验。升级 [MODULE.bazel](MODULE.bazel) 后，
 配合 [deps.go](deps.go) 将 `github.com/metacubex/mihomo` 临时 `replace` 到 Bazel 拉取并打好补丁的目录执行 `go mod tidy` 即可刷新 [go.mod](go.mod) 与 [go.sum](go.sum)。
 二进制从 overlay 直接执行，避免将完整核心解压并常驻 tmpfs。
