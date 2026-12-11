@@ -1,9 +1,3 @@
-// Intent-oriented Mihomo configuration library modeled after xrc-depot's k8s.libsonnet.
-// Prototypes expose high-level routing/capture intent via `local vars = self;`
-// and project onto generated Go schema structs in `mihomo_::`; `finalize`
-// recursively expands `mihomo_` and drops `null` / empty `{}` (preserving
-// explicit `[]`). Callers needing raw wire structs (proxies, low-level test
-// fixtures) import `config/lib/api/*.libsonnet` directly.
 local configApi = import 'config/lib/api/config.libsonnet';
 local proxyApi = import 'config/lib/api/proxy.libsonnet';
 local ruleApi = import 'config/lib/api/rule.libsonnet';
