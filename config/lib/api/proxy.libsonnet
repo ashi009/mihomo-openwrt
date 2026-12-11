@@ -3,6 +3,10 @@
 local ProxyGroup = {
   // bool
   collectdata: null,
+  // *float64
+  'cost-power': null,
+  // string
+  'cost-regex': null,
   // string
   'default-selected': null,
   // bool
