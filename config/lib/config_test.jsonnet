@@ -40,8 +40,6 @@ local auto = mihomo.UrlTestGroup { name: 'Auto', providers: [mainProvider], tole
 local smart = mihomo.SmartGroup {
   name: 'Smart',
   providers: [mainProvider],
-  lowPriorityProviders: [emergencyProvider],
-  policyPriority: '^🆘 :0.001',
 };
 local select = mihomo.Group { name: 'Select', proxies: [smart, auto, fallback, mihomo.DIRECT] };
 local direct = mihomo.Group { name: 'Direct', proxies: [mihomo.DIRECT, select] };

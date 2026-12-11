@@ -12,7 +12,7 @@ import subprocess
 from urllib.parse import quote
 import urllib.request
 
-UPSTREAM_REPO = 'vernesong/mihomo'
+UPSTREAM_REPO = 'MetaCubeX/mihomo'
 UPSTREAM_BRANCH = 'Alpha'
 TRACKED_DEPS = ('github.com/metacubex/sing-tun',)
 
@@ -123,7 +123,7 @@ def read_module_pin(module_text):
     block = re.search(r'go_deps\.archive_override\((.*?)\n\)', module_text, re.S)
     if not block:
         raise ValueError('mihomo archive_override not found in MODULE.bazel')
-    rev_match = re.search(r'https://github\.com/vernesong/mihomo/archive/([0-9a-f]{40})\.tar\.gz', block[1])
+    rev_match = re.search(r'https://github\.com/MetaCubeX/mihomo/archive/([0-9a-f]{40})\.tar\.gz', block[1])
     sha_match = re.search(r'sha256\s*=\s*"([0-9a-f]{64})"', block[1])
     if not rev_match or not sha_match:
         raise ValueError('mihomo revision or sha256 not found in MODULE.bazel')

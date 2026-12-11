@@ -106,11 +106,12 @@ go_deps.archive_override(
         "//patches:mihomo/0005-dns-publish-real-ip-capture-decisions.patch",
         "//patches:mihomo/0006-rule-driven-dns-bypass.patch",
         "//patches:mihomo/0007-slim.patch",
+        "//patches:mihomo/0008-smart-group.patch",
     ],
     path = "github.com/metacubex/mihomo",
-    sha256 = "4f1bed6cb4483b3666b46670fa8938a6d51f4d9b0a54feaff2b185b8d835eac2",
-    strip_prefix = "mihomo-96feb2a175eb65b05ae2a60d222a279f90990695",
-    urls = ["https://github.com/vernesong/mihomo/archive/96feb2a175eb65b05ae2a60d222a279f90990695.tar.gz"],
+    sha256 = "e9f8a914d0bbf8d2ef08e0c88e51586ca5f4ad08b324ddce8c5e93c2541ce06e",
+    strip_prefix = "mihomo-478af2a57c48bdb8e85f6ed93b2c3735e90ceabd",
+    urls = ["https://github.com/MetaCubeX/mihomo/archive/478af2a57c48bdb8e85f6ed93b2c3735e90ceabd.tar.gz"],
 )
 go_deps.module_override(
     patch_strip = 1,
@@ -145,6 +146,7 @@ go_deps.gazelle_override(
         "gazelle:proto disable",
         "gazelle:go_visibility @@//:__pkg__",
         "gazelle:resolve go github.com/metacubex/mihomo/component/native @@//native/component/native",
+        "gazelle:resolve go github.com/metacubex/mihomo/component/smart @@//native/component/smart",
         "gazelle:resolve go github.com/metacubex/mihomo/component/tailnet @@//native/component/tailnet",
     ],
     path = "github.com/metacubex/mihomo",
@@ -175,6 +177,7 @@ go_deps.gazelle_override(
 )
 use_repo(
     go_deps,
+    "com_github_metacubex_bbolt",
     "com_github_metacubex_mihomo",
     "com_github_metacubex_nftables",
     "com_github_metacubex_sing_tun",

@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "smart",
+    srcs = [
+        "conn.go",
+        "cost.go",
+        "engine.go",
+        "host.go",
+        "store.go",
+    ],
+    importpath = "github.com/metacubex/mihomo/component/smart",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_metacubex_bbolt//:bbolt",
+        "@com_github_metacubex_mihomo//common/buf",
+        "@com_github_metacubex_mihomo//common/net",
+        "@com_github_metacubex_mihomo//constant",
+    ],
+)
+
+go_test(
+    name = "smart_test",
+    srcs = ["smart_test.go"],
+    embed = [":smart"],
+    deps = [
+        "@com_github_metacubex_bbolt//:bbolt",
+        "@com_github_metacubex_mihomo//common/buf",
+        "@com_github_metacubex_mihomo//common/net",
+        "@com_github_metacubex_mihomo//constant",
+    ],
+)
