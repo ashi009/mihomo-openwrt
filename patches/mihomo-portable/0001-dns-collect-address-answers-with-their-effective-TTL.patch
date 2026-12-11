@@ -1,5 +1,5 @@
-From 93917330991f5d5c9bfd73de0ed3da803919a06c Mon Sep 17 00:00:00 2001
-From: Xiaoyi Shi <xiaoyi.shi@wondersco.com>
+From d42e33e8bde2bd4526d8117faa86890933edfec5 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 23:48:41 +0800
 Subject: [PATCH] dns: collect address answers with their effective TTLs
 
@@ -9,15 +9,15 @@ AAAA replies at the shared DNS service and only walk an answer when
 a consumer is installed for its address family.
 ---
  dns/answer.go      | 69 ++++++++++++++++++++++++++++++++++++++++++++++
- dns/answer_test.go | 37 +++++++++++++++++++++++++
+ dns/answer_test.go | 38 +++++++++++++++++++++++++
  dns/service.go     | 31 +++++++++++++++++++--
- 3 files changed, 135 insertions(+), 2 deletions(-)
+ 3 files changed, 136 insertions(+), 2 deletions(-)
  create mode 100644 dns/answer.go
  create mode 100644 dns/answer_test.go
 
 diff --git a/dns/answer.go b/dns/answer.go
 new file mode 100644
-index 0000000..dd36b38
+index 0000000..f439985
 --- /dev/null
 +++ b/dns/answer.go
 @@ -0,0 +1,69 @@
@@ -92,7 +92,7 @@ index 0000000..dd36b38
 +}
 diff --git a/dns/answer_test.go b/dns/answer_test.go
 new file mode 100644
-index 0000000..09624b5
+index 0000000..357c74a
 --- /dev/null
 +++ b/dns/answer_test.go
 @@ -0,0 +1,38 @@
@@ -138,13 +138,16 @@ diff --git a/dns/service.go b/dns/service.go
 index 12e1781..03837bf 100644
 --- a/dns/service.go
 +++ b/dns/service.go
-@@ -4,4 +4,5 @@ import (
+@@ -3,6 +3,7 @@ package dns
+ import (
  	"context"
  	"errors"
 +	"strings"
  
  	"github.com/metacubex/mihomo/component/resolver"
-@@ -11,5 +12,6 @@ import (
+ 	icontext "github.com/metacubex/mihomo/context"
+@@ -10,7 +11,8 @@ import (
+ )
  
  type Service struct {
 -	handler handler
@@ -152,7 +155,9 @@ index 12e1781..03837bf 100644
 +	onIPv4, onIPv6 answerObserver
  }
  
-@@ -20,9 +22,22 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ // ServeMsg implement [resolver.Service] ResolveMsg
+@@ -19,11 +21,24 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 		return nil, errors.New("at least one question is required")
  	}
  
 -	r, err := s.handler(icontext.NewDNSContext(ctx), msg)
@@ -176,7 +181,9 @@ index 12e1781..03837bf 100644
 +
  	// echo back EDNS0: if the client asked with an OPT, reply with our own OPT.
  	// OPT is a per-hop pseudo-record (RFC 6891), so we generate it here instead of
-@@ -39,4 +54,16 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 	// caching/forwarding the upstream one. Doing it at this convergence point covers
+@@ -38,6 +53,18 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+ 	return r, nil
  }
  
 +func (s *Service) observer(q D.Question) answerObserver {
@@ -193,3 +200,4 @@ index 12e1781..03837bf 100644
 +
  var _ resolver.Service = (*Service)(nil)
  
+ func NewService(resolver resolver.Resolver, mapper *ResolverEnhancer) *Service {

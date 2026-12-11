@@ -1,19 +1,108 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From cb2d02ed4e4c7f57919f181e0eb9b0d4cdf839de Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 18:25:00 +0800
 Subject: [PATCH] build(slim): add slim_* replacements and gazelle excludes
 
 ---
+ adapter/BUILD.bazel                        |   1 +
+ adapter/outbound/BUILD.bazel               |  17 ++
+ adapter/outbound/slim_transport_options.go |  30 +++
+ adapter/slim_parser.go                     | 165 ++++++++++++++++
+ listener/BUILD.bazel                       |   2 +
+ listener/slim_listener.go                  | 207 +++++++++++++++++++++
+ listener/tproxy/BUILD.bazel                |   5 +
+ listener/tproxy/slim_tproxy.go             |  11 ++
+ rules/bundle/BUILD.bazel                   |   1 +
+ rules/bundle/slim_bundle.go                |  23 +++
+ transport/jls/BUILD.bazel                  |   3 +
+ transport/jls/slim_jls.go                  |  51 +++++
+ transport/restls/BUILD.bazel               |   1 +
+ transport/restls/slim_restls.go            |  52 ++++++
+ 14 files changed, 569 insertions(+)
+ create mode 100644 adapter/BUILD.bazel
+ create mode 100644 adapter/outbound/BUILD.bazel
+ create mode 100644 adapter/outbound/slim_transport_options.go
+ create mode 100644 adapter/slim_parser.go
+ create mode 100644 listener/BUILD.bazel
+ create mode 100644 listener/slim_listener.go
+ create mode 100644 listener/tproxy/BUILD.bazel
+ create mode 100644 listener/tproxy/slim_tproxy.go
+ create mode 100644 rules/bundle/BUILD.bazel
+ create mode 100644 rules/bundle/slim_bundle.go
+ create mode 100644 transport/jls/BUILD.bazel
+ create mode 100644 transport/jls/slim_jls.go
+ create mode 100644 transport/restls/BUILD.bazel
+ create mode 100644 transport/restls/slim_restls.go
+
 diff --git a/adapter/BUILD.bazel b/adapter/BUILD.bazel
 new file mode 100644
-index 0000000..1111111
+index 0000000..39a5f0c
 --- /dev/null
 +++ b/adapter/BUILD.bazel
-@@ -0,0 +1,1 @@
+@@ -0,0 +1 @@
 +# gazelle:exclude parser.go
+diff --git a/adapter/outbound/BUILD.bazel b/adapter/outbound/BUILD.bazel
+new file mode 100644
+index 0000000..7c5990b
+--- /dev/null
++++ b/adapter/outbound/BUILD.bazel
+@@ -0,0 +1,17 @@
++# gazelle:exclude anytls.go
++# gazelle:exclude easytier*.go
++# gazelle:exclude gost_relay.go
++# gazelle:exclude hysteria.go
++# gazelle:exclude masque.go
++# gazelle:exclude mieru*.go
++# gazelle:exclude openvpn.go
++# gazelle:exclude shadowquic.go
++# gazelle:exclude snell.go
++# gazelle:exclude ssh.go
++# gazelle:exclude sudoku.go
++# gazelle:exclude tailscale*.go
++# gazelle:exclude trusttunnel.go
++# gazelle:exclude tuic.go
++# gazelle:exclude vmess.go
++# gazelle:exclude wireguard.go
++# gazelle:exclude zerotier*.go
+diff --git a/adapter/outbound/slim_transport_options.go b/adapter/outbound/slim_transport_options.go
+new file mode 100644
+index 0000000..054aad2
+--- /dev/null
++++ b/adapter/outbound/slim_transport_options.go
+@@ -0,0 +1,30 @@
++package outbound
++
++type HTTPOptions struct {
++	Method  string              `proxy:"method,omitempty"`
++	Path    []string            `proxy:"path,omitempty"`
++	Headers map[string][]string `proxy:"headers,omitempty"`
++}
++
++type HTTP2Options struct {
++	Host []string `proxy:"host,omitempty"`
++	Path string   `proxy:"path,omitempty"`
++}
++
++type GrpcOptions struct {
++	GrpcServiceName string `proxy:"grpc-service-name,omitempty"`
++	GrpcUserAgent   string `proxy:"grpc-user-agent,omitempty"`
++	PingInterval    int    `proxy:"ping-interval,omitempty"`
++	MaxConnections  int    `proxy:"max-connections,omitempty"`
++	MinStreams      int    `proxy:"min-streams,omitempty"`
++	MaxStreams      int    `proxy:"max-streams,omitempty"`
++}
++
++type WSOptions struct {
++	Path                     string            `proxy:"path,omitempty"`
++	Headers                  map[string]string `proxy:"headers,omitempty"`
++	MaxEarlyData             int               `proxy:"max-early-data,omitempty"`
++	EarlyDataHeaderName      string            `proxy:"early-data-header-name,omitempty"`
++	V2rayHttpUpgrade         bool              `proxy:"v2ray-http-upgrade,omitempty"`
++	V2rayHttpUpgradeFastOpen bool              `proxy:"v2ray-http-upgrade-fast-open,omitempty"`
++}
 diff --git a/adapter/slim_parser.go b/adapter/slim_parser.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..46c703c
 --- /dev/null
 +++ b/adapter/slim_parser.go
 @@ -0,0 +1,165 @@
@@ -182,68 +271,9 @@ index 0000000..1111111
 +		opt.ProviderName = name
 +	}
 +}
-diff --git a/adapter/outbound/BUILD.bazel b/adapter/outbound/BUILD.bazel
-new file mode 100644
-index 0000000..1111111
---- /dev/null
-+++ b/adapter/outbound/BUILD.bazel
-@@ -0,0 +1,17 @@
-+# gazelle:exclude anytls.go
-+# gazelle:exclude easytier*.go
-+# gazelle:exclude gost_relay.go
-+# gazelle:exclude hysteria.go
-+# gazelle:exclude masque.go
-+# gazelle:exclude mieru*.go
-+# gazelle:exclude openvpn.go
-+# gazelle:exclude shadowquic.go
-+# gazelle:exclude snell.go
-+# gazelle:exclude ssh.go
-+# gazelle:exclude sudoku.go
-+# gazelle:exclude tailscale*.go
-+# gazelle:exclude trusttunnel.go
-+# gazelle:exclude tuic.go
-+# gazelle:exclude vmess.go
-+# gazelle:exclude wireguard.go
-+# gazelle:exclude zerotier*.go
-diff --git a/adapter/outbound/slim_transport_options.go b/adapter/outbound/slim_transport_options.go
-new file mode 100644
-index 0000000..1111111
---- /dev/null
-+++ b/adapter/outbound/slim_transport_options.go
-@@ -0,0 +1,30 @@
-+package outbound
-+
-+type HTTPOptions struct {
-+	Method  string              `proxy:"method,omitempty"`
-+	Path    []string            `proxy:"path,omitempty"`
-+	Headers map[string][]string `proxy:"headers,omitempty"`
-+}
-+
-+type HTTP2Options struct {
-+	Host []string `proxy:"host,omitempty"`
-+	Path string   `proxy:"path,omitempty"`
-+}
-+
-+type GrpcOptions struct {
-+	GrpcServiceName string `proxy:"grpc-service-name,omitempty"`
-+	GrpcUserAgent   string `proxy:"grpc-user-agent,omitempty"`
-+	PingInterval    int    `proxy:"ping-interval,omitempty"`
-+	MaxConnections  int    `proxy:"max-connections,omitempty"`
-+	MinStreams      int    `proxy:"min-streams,omitempty"`
-+	MaxStreams      int    `proxy:"max-streams,omitempty"`
-+}
-+
-+type WSOptions struct {
-+	Path                     string            `proxy:"path,omitempty"`
-+	Headers                  map[string]string `proxy:"headers,omitempty"`
-+	MaxEarlyData             int               `proxy:"max-early-data,omitempty"`
-+	EarlyDataHeaderName      string            `proxy:"early-data-header-name,omitempty"`
-+	V2rayHttpUpgrade         bool              `proxy:"v2ray-http-upgrade,omitempty"`
-+	V2rayHttpUpgradeFastOpen bool              `proxy:"v2ray-http-upgrade-fast-open,omitempty"`
-+}
 diff --git a/listener/BUILD.bazel b/listener/BUILD.bazel
 new file mode 100644
-index 0000000..1111111
+index 0000000..f2df073
 --- /dev/null
 +++ b/listener/BUILD.bazel
 @@ -0,0 +1,2 @@
@@ -251,7 +281,7 @@ index 0000000..1111111
 +# gazelle:exclude parse.go
 diff --git a/listener/slim_listener.go b/listener/slim_listener.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..a04996d
 --- /dev/null
 +++ b/listener/slim_listener.go
 @@ -0,0 +1,207 @@
@@ -464,7 +494,7 @@ index 0000000..1111111
 +}
 diff --git a/listener/tproxy/BUILD.bazel b/listener/tproxy/BUILD.bazel
 new file mode 100644
-index 0000000..1111111
+index 0000000..790b817
 --- /dev/null
 +++ b/listener/tproxy/BUILD.bazel
 @@ -0,0 +1,5 @@
@@ -475,7 +505,7 @@ index 0000000..1111111
 +# gazelle:exclude udp*.go
 diff --git a/listener/tproxy/slim_tproxy.go b/listener/tproxy/slim_tproxy.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..3fc02d1
 --- /dev/null
 +++ b/listener/tproxy/slim_tproxy.go
 @@ -0,0 +1,11 @@
@@ -492,14 +522,14 @@ index 0000000..1111111
 +func CleanupTProxyIPTables() {}
 diff --git a/rules/bundle/BUILD.bazel b/rules/bundle/BUILD.bazel
 new file mode 100644
-index 0000000..1111111
+index 0000000..70ebfb6
 --- /dev/null
 +++ b/rules/bundle/BUILD.bazel
-@@ -0,0 +1,1 @@
+@@ -0,0 +1 @@
 +# gazelle:exclude bundle.go
 diff --git a/rules/bundle/slim_bundle.go b/rules/bundle/slim_bundle.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..14d438d
 --- /dev/null
 +++ b/rules/bundle/slim_bundle.go
 @@ -0,0 +1,23 @@
@@ -528,7 +558,7 @@ index 0000000..1111111
 +}
 diff --git a/transport/jls/BUILD.bazel b/transport/jls/BUILD.bazel
 new file mode 100644
-index 0000000..1111111
+index 0000000..469ea24
 --- /dev/null
 +++ b/transport/jls/BUILD.bazel
 @@ -0,0 +1,3 @@
@@ -537,7 +567,7 @@ index 0000000..1111111
 +# gazelle:exclude utls.go
 diff --git a/transport/jls/slim_jls.go b/transport/jls/slim_jls.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..f4639c3
 --- /dev/null
 +++ b/transport/jls/slim_jls.go
 @@ -0,0 +1,51 @@
@@ -594,14 +624,14 @@ index 0000000..1111111
 +}
 diff --git a/transport/restls/BUILD.bazel b/transport/restls/BUILD.bazel
 new file mode 100644
-index 0000000..1111111
+index 0000000..dda6d79
 --- /dev/null
 +++ b/transport/restls/BUILD.bazel
-@@ -0,0 +1,1 @@
+@@ -0,0 +1 @@
 +# gazelle:exclude restls.go
 diff --git a/transport/restls/slim_restls.go b/transport/restls/slim_restls.go
 new file mode 100644
-index 0000000..1111111
+index 0000000..3d59d32
 --- /dev/null
 +++ b/transport/restls/slim_restls.go
 @@ -0,0 +1,52 @@
@@ -657,5 +687,3 @@ index 0000000..1111111
 +func Server(context.Context, net.Conn, *ServerConfig) (net.Conn, error) {
 +	return nil, errDisabled
 +}
--- 
-2.51.0
