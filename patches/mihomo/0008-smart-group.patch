@@ -1,0 +1,579 @@
+From 0b27d0cc17fd0a26b0b4657f24ee76a5fa42c250 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 07:47:15 +0800
+Subject: [PATCH] feat(smart): replace fork smart with native SRE smart group
+ hook
+
+---
+ adapter/outboundgroup/parser.go |   7 +
+ adapter/outboundgroup/smart.go  | 353 ++++++++++++++++++++++++++++++++
+ adapter/outboundgroup/util.go   |   2 +
+ constant/adapters.go            |   4 +
+ hub/executor/executor.go        |  14 ++
+ hub/route/cache.go              |  22 ++
+ hub/route/groups.go             |  31 +++
+ 7 files changed, 433 insertions(+)
+ create mode 100644 adapter/outboundgroup/smart.go
+
+diff --git a/adapter/outboundgroup/parser.go b/adapter/outboundgroup/parser.go
+index e97f8da..eb6e3d3 100644
+--- a/adapter/outboundgroup/parser.go
++++ b/adapter/outboundgroup/parser.go
+@@ -215,6 +215,13 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
+ 		return NewLoadBalance(groupOption, opt, emptyFallback, providers)
+ 	case "relay":
+ 		return nil, fmt.Errorf("%w: The group [%s] with relay type was removed, please using dialer-proxy instead", errType, groupName)
++	case "smart":
++		opt := SmartOption{}
++		err = decoder.Decode(config, &opt)
++		if err != nil {
++			return nil, err
++		}
++		return NewSmart(groupOption, opt, emptyFallback, providers)
+ 	default:
+ 		return nil, fmt.Errorf("%w: %s", errType, groupOption.Type)
+ 	}
+diff --git a/adapter/outboundgroup/smart.go b/adapter/outboundgroup/smart.go
+new file mode 100644
+index 0000000..4a641e6
+--- /dev/null
++++ b/adapter/outboundgroup/smart.go
+@@ -0,0 +1,353 @@
++package outboundgroup
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net"
++	"time"
++
++	"github.com/metacubex/mihomo/common/callback"
++	N "github.com/metacubex/mihomo/common/net"
++	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/profile/cachefile"
++	"github.com/metacubex/mihomo/component/resolver"
++	"github.com/metacubex/mihomo/component/smart"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++)
++
++const smartMaxDialAttempts = 3
++
++type SmartOption struct {
++	Tolerance      uint16   `group:"tolerance,omitempty"`
++	CostRegex      string   `group:"cost-regex,omitempty"`
++	CostPower      *float64 `group:"cost-power,omitempty"`
++	PolicyPriority string   `group:"policy-priority,omitempty"`
++	UseLightGBM    bool     `group:"uselightgbm,omitempty"`
++	CollectData    bool     `group:"collectdata,omitempty"`
++	SampleRate     float64  `group:"sample-rate,omitempty"`
++	PreferASN      bool     `group:"prefer-asn,omitempty"`
++}
++
++type Smart struct {
++	*GroupBase
++	engine         *smart.Engine
++	selected       string
++	testUrl        string
++	expectedStatus string
++	disableUDP     bool
++}
++
++func NewSmart(option GroupCommonOption, smartOption SmartOption, emptyFallback C.Proxy, providers []P.ProxyProvider) (*Smart, error) {
++	if emptyFallback == nil {
++		return nil, errors.New("empty fallback proxy not exist")
++	}
++	if option.URL == "" {
++		option.URL = C.DefaultTestURL
++	}
++	eng, err := smart.NewEngine(smart.Config{
++		GroupName: option.Name,
++		Tolerance: smartOption.Tolerance,
++		CostRegex: smartOption.CostRegex,
++		CostPower: smartOption.CostPower,
++	})
++	if err != nil {
++		return nil, err
++	}
++	if cache := cachefile.Cache(); cache != nil && cache.DB != nil {
++		eng.ImportStats(smart.LoadGroup(cache.DB, option.Name))
++	}
++
++	return &Smart{
++		GroupBase: NewGroupBase(GroupBaseOption{
++			Name:           option.Name,
++			Type:           C.Smart,
++			Hidden:         option.Hidden,
++			Icon:           option.Icon,
++			Filter:         option.Filter,
++			ExcludeFilter:  option.ExcludeFilter,
++			ExcludeType:    option.ExcludeType,
++			TestTimeout:    option.TestTimeout,
++			MaxFailedTimes: option.MaxFailedTimes,
++			EmptyFallback:  emptyFallback,
++			Providers:      providers,
++		}),
++		engine:         eng,
++		testUrl:        option.URL,
++		expectedStatus: option.ExpectedStatus,
++		disableUDP:     option.DisableUDP,
++	}, nil
++}
++
++func (s *Smart) snapshots(proxies []C.Proxy) ([]smart.ProxySnapshot, map[string]C.Proxy) {
++	snaps := make([]smart.ProxySnapshot, len(proxies))
++	byName := make(map[string]C.Proxy, len(proxies))
++	for i, p := range proxies {
++		name := p.Name()
++		byName[name] = p
++		snaps[i] = smart.ProxySnapshot{
++			Name:       name,
++			Alive:      p.AliveForTestUrl(s.testUrl),
++			SupportUDP: p.SupportUDP(),
++			History:    p.DelayHistoryForTestUrl(s.testUrl),
++		}
++	}
++	return snaps, byName
++}
++
++func (s *Smart) selectedProxy(proxies []C.Proxy) C.Proxy {
++	if s.selected == "" {
++		return nil
++	}
++	for _, p := range proxies {
++		if p.Name() == s.selected {
++			return p
++		}
++	}
++	s.selected = ""
++	return nil
++}
++
++func isFatalDialError(ctx context.Context, err error) bool {
++	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, resolver.ErrIPNotFound)
++}
++
++func (s *Smart) wrapTCPConn(c C.Conn, p C.Proxy, host string, totalNodes int) C.Conn {
++	s.engine.RecordDialSuccess(p.Name(), host)
++	s.onDialSuccess()
++	c.AppendToChains(s)
++
++	if N.NeedHandshake(c) {
++		c = callback.NewFirstWriteCallBackConn(c, func(writeErr error) {
++			if writeErr == nil {
++				s.onDialSuccess()
++			} else if !errors.Is(writeErr, net.ErrClosed) {
++				s.engine.RecordNodeFailure(p.Name(), totalNodes)
++				s.onDialFailed(p.Type(), writeErr, s.healthCheck)
++			}
++		})
++	}
++
++	return smart.NewFirstReadCallbackConn(c, func(readErr error) {
++		if readErr != nil && !errors.Is(readErr, net.ErrClosed) {
++			s.engine.RecordNodeFailure(p.Name(), totalNodes)
++			s.onDialFailed(p.Type(), readErr, s.healthCheck)
++		}
++	})
++}
++
++func (s *Smart) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
++	proxies := s.GetProxies(true)
++	if p := s.selectedProxy(proxies); p != nil {
++		c, err := p.DialContext(ctx, metadata)
++		if err != nil {
++			s.onDialFailed(p.Type(), err, s.healthCheck)
++			return nil, err
++		}
++		c.AppendToChains(s)
++		if N.NeedHandshake(c) {
++			c = callback.NewFirstWriteCallBackConn(c, func(writeErr error) {
++				if writeErr == nil {
++					s.onDialSuccess()
++				} else {
++					s.onDialFailed(p.Type(), writeErr, s.healthCheck)
++				}
++			})
++		}
++		return c, nil
++	}
++
++	host := ""
++	if metadata != nil {
++		host = smart.EffectiveHost(metadata.Host, metadata.DstIP)
++	}
++	snaps, byName := s.snapshots(proxies)
++	candidates := s.engine.SelectCandidates(snaps, host, false)
++	attempts := min(len(candidates), smartMaxDialAttempts)
++
++	var finalErr error
++	for i := 0; i < attempts; i++ {
++		p := byName[candidates[i]]
++		if p == nil {
++			continue
++		}
++		c, err := p.DialContext(ctx, metadata)
++		if err != nil {
++			finalErr = err
++			if isFatalDialError(ctx, err) {
++				return nil, err
++			}
++			s.engine.RecordNodeFailure(p.Name(), len(proxies))
++			continue
++		}
++		return s.wrapTCPConn(c, p, host, len(proxies)), nil
++	}
++
++	if finalErr == nil {
++		finalErr = errors.New("no available proxy")
++	}
++	s.onDialFailed(C.Smart, finalErr, s.healthCheck)
++	return nil, finalErr
++}
++
++func (s *Smart) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
++	proxies := s.GetProxies(true)
++	if p := s.selectedProxy(proxies); p != nil {
++		pc, err := p.ListenPacketContext(ctx, metadata)
++		if err != nil {
++			s.onDialFailed(p.Type(), err, s.healthCheck)
++			return nil, err
++		}
++		pc.AppendToChains(s)
++		return pc, nil
++	}
++
++	host := ""
++	if metadata != nil {
++		host = smart.EffectiveHost(metadata.Host, metadata.DstIP)
++	}
++	snaps, byName := s.snapshots(proxies)
++	candidates := s.engine.SelectCandidates(snaps, host, true)
++	attempts := min(len(candidates), smartMaxDialAttempts)
++
++	var finalErr error
++	for i := 0; i < attempts; i++ {
++		p := byName[candidates[i]]
++		if p == nil {
++			continue
++		}
++		pc, err := p.ListenPacketContext(ctx, metadata)
++		if err != nil {
++			finalErr = err
++			if isFatalDialError(ctx, err) {
++				return nil, err
++			}
++			s.engine.RecordNodeFailure(p.Name(), len(proxies))
++			continue
++		}
++		s.engine.RecordDialSuccess(p.Name(), host)
++		s.onDialSuccess()
++		pc.AppendToChains(s)
++		return pc, nil
++	}
++
++	if finalErr == nil {
++		finalErr = errors.New("no available proxy")
++	}
++	s.onDialFailed(C.Smart, finalErr, s.healthCheck)
++	return nil, finalErr
++}
++
++func (s *Smart) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
++	proxies := s.GetProxies(touch)
++	if p := s.selectedProxy(proxies); p != nil {
++		return p
++	}
++	host := ""
++	isUDP := false
++	if metadata != nil {
++		host = smart.EffectiveHost(metadata.Host, metadata.DstIP)
++		isUDP = metadata.NetWork == C.UDP
++	}
++	snaps, byName := s.snapshots(proxies)
++	candidates := s.engine.SelectCandidates(snaps, host, isUDP)
++	if len(candidates) > 0 {
++		if p := byName[candidates[0]]; p != nil {
++			return p
++		}
++	}
++	return proxies[0]
++}
++
++func (s *Smart) Now() string {
++	proxies := s.GetProxies(false)
++	if p := s.selectedProxy(proxies); p != nil {
++		return p.Name()
++	}
++	snaps, _ := s.snapshots(proxies)
++	return s.engine.Primary(snaps)
++}
++
++func (s *Smart) Set(name string) error {
++	var p C.Proxy
++	for _, proxy := range s.GetProxies(false) {
++		if proxy.Name() == name {
++			p = proxy
++			break
++		}
++	}
++	if p == nil {
++		return errors.New("proxy not exist")
++	}
++	s.ForceSet(name)
++	if !p.AliveForTestUrl(s.testUrl) {
++		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer cancel()
++		expectedStatus, _ := utils.NewUnsignedRanges[uint16](s.expectedStatus)
++		_, _ = p.URLTest(ctx, s.testUrl, expectedStatus)
++	}
++	return nil
++}
++
++func (s *Smart) ForceSet(name string) {
++	s.selected = name
++}
++
++func (s *Smart) SupportUDP() bool {
++	if s.disableUDP {
++		return false
++	}
++	return s.Unwrap(nil, false).SupportUDP()
++}
++
++func (s *Smart) IsL3Protocol(metadata *C.Metadata) bool {
++	return s.Unwrap(metadata, false).IsL3Protocol(metadata)
++}
++
++func (s *Smart) MarshalJSON() ([]byte, error) {
++	proxies := s.GetProxies(false)
++	all := make([]string, len(proxies))
++	for i, proxy := range proxies {
++		all[i] = proxy.Name()
++	}
++	return json.Marshal(map[string]any{
++		"type":           s.Type().String(),
++		"now":            s.Now(),
++		"all":            all,
++		"testUrl":        s.testUrl,
++		"expectedStatus": s.expectedStatus,
++		"fixed":          s.selected,
++		"hidden":         s.Hidden(),
++		"icon":           s.Icon(),
++		"emptyFallback":  s.EmptyFallback().Name(),
++	})
++}
++
++func (s *Smart) Providers() []P.ProxyProvider {
++	return s.providers
++}
++
++func (s *Smart) Proxies() []C.Proxy {
++	return s.GetProxies(false)
++}
++
++func (s *Smart) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (map[string]uint16, error) {
++	return s.GroupBase.URLTest(ctx, s.testUrl, expectedStatus)
++}
++
++func (s *Smart) Rankings() []smart.NodeRank {
++	snaps, _ := s.snapshots(s.GetProxies(false))
++	return s.engine.Rankings(snaps)
++}
++
++func (s *Smart) Reset() {
++	s.engine.Reset()
++}
++
++func (s *Smart) Close() error {
++	if cache := cachefile.Cache(); cache != nil && cache.DB != nil {
++		return smart.SaveGroup(cache.DB, s.Name(), s.engine.ExportStats())
++	}
++	return nil
++}
+diff --git a/adapter/outboundgroup/util.go b/adapter/outboundgroup/util.go
+index 22d6b18..d522214 100644
+--- a/adapter/outboundgroup/util.go
++++ b/adapter/outboundgroup/util.go
+@@ -26,6 +26,7 @@ var _ ProxyGroup = (*Fallback)(nil)
+ var _ ProxyGroup = (*LoadBalance)(nil)
+ var _ ProxyGroup = (*URLTest)(nil)
+ var _ ProxyGroup = (*Selector)(nil)
++var _ ProxyGroup = (*Smart)(nil)
+ 
+ type SelectAble interface {
+ 	Set(string) error
+@@ -35,3 +36,4 @@ type SelectAble interface {
+ var _ SelectAble = (*Fallback)(nil)
+ var _ SelectAble = (*URLTest)(nil)
+ var _ SelectAble = (*Selector)(nil)
++var _ SelectAble = (*Smart)(nil)
+diff --git a/constant/adapters.go b/constant/adapters.go
+index 9b0b70c..dd4e14f 100644
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -30,6 +30,7 @@ const (
+ 	Fallback
+ 	URLTest
+ 	LoadBalance
++	Smart
+ 
+ 	Shadowsocks
+ 	ShadowsocksR
+@@ -168,6 +169,7 @@ type Proxy interface {
+ 	Adapter() ProxyAdapter
+ 	AliveForTestUrl(url string) bool
+ 	DelayHistory() []DelayHistory
++	DelayHistoryForTestUrl(url string) []DelayHistory
+ 	ExtraDelayHistories() map[string]ProxyState
+ 	LastDelayForTestUrl(url string) uint16
+ 	URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (uint16, error)
+@@ -252,6 +254,8 @@ func (at AdapterType) String() string {
+ 		return "URLTest"
+ 	case LoadBalance:
+ 		return "LoadBalance"
++	case Smart:
++		return "Smart"
+ 	default:
+ 		return "Unknown"
+ 	}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index eceda8b..e420dab 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -92,6 +92,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
+ 		Shutdown()
+ 		log.Fatalln("[Tailnet] startup failed: %v", err)
+ 	}
++	closeSmart()
+ 	tunnel.OnSuspend()
+ 
+ 	ca.ResetCertificate()
+@@ -591,7 +592,20 @@ func updateIPTables(cfg *config.Config) {
+ 	log.Infoln("[IPTABLES] Setting iptables completed")
+ }
+ 
++func closeSmart() {
++	for _, proxy := range tunnel.Proxies() {
++		if proxy.Type() == C.Smart {
++			if sg, ok := proxy.Adapter().(*outboundgroup.Smart); ok {
++				if err := sg.Close(); err != nil {
++					log.Warnln("[Smart] save stats for %s failed: %v", sg.Name(), err)
++				}
++			}
++		}
++	}
++}
++
+ func Shutdown() {
++	closeSmart()
+ 	tailnet.Shutdown()
+ 	listener.Cleanup()
+ 	tproxy.CleanupTProxyIPTables()
+diff --git a/hub/route/cache.go b/hub/route/cache.go
+index f2eda53..3f169e4 100644
+--- a/hub/route/cache.go
++++ b/hub/route/cache.go
+@@ -1,7 +1,11 @@
+ package route
+ 
+ import (
++	"github.com/metacubex/mihomo/adapter/outboundgroup"
++	"github.com/metacubex/mihomo/component/profile/cachefile"
+ 	"github.com/metacubex/mihomo/component/resolver"
++	"github.com/metacubex/mihomo/component/smart"
++	"github.com/metacubex/mihomo/tunnel"
+ 
+ 	"github.com/metacubex/chi"
+ 	"github.com/metacubex/chi/render"
+@@ -11,6 +15,8 @@ import (
+ func cacheRouter() http.Handler {
+ 	r := chi.NewRouter()
+ 	r.Post("/fakeip/flush", flushFakeIPPool)
++	r.Post("/smart/flush", flushSmartCache)
++	r.Post("/smart/flush/{config}", flushSmartCache)
+ 	r.Post("/dns/flush", flushDnsCache)
+ 	return r
+ }
+@@ -29,3 +35,19 @@ func flushDnsCache(w http.ResponseWriter, r *http.Request) {
+ 	resolver.ClearCache()
+ 	render.NoContent(w, r)
+ }
++
++func flushSmartCache(w http.ResponseWriter, r *http.Request) {
++	for _, p := range tunnel.Proxies() {
++		if sg, ok := p.Adapter().(*outboundgroup.Smart); ok {
++			sg.Reset()
++		}
++	}
++	if cache := cachefile.Cache(); cache != nil && cache.DB != nil {
++		if err := smart.FlushAll(cache.DB); err != nil {
++			render.Status(r, http.StatusInternalServerError)
++			render.JSON(w, r, newError(err.Error()))
++			return
++		}
++	}
++	render.NoContent(w, r)
++}
+diff --git a/hub/route/groups.go b/hub/route/groups.go
+index 5d5e5b8..faab56e 100644
+--- a/hub/route/groups.go
++++ b/hub/route/groups.go
+@@ -8,6 +8,7 @@ import (
+ 	"github.com/metacubex/mihomo/adapter/outboundgroup"
+ 	"github.com/metacubex/mihomo/common/utils"
+ 	"github.com/metacubex/mihomo/component/profile/cachefile"
++	"github.com/metacubex/mihomo/component/smart"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/tunnel"
+ 
+@@ -19,11 +20,13 @@ import (
+ func groupRouter() http.Handler {
+ 	r := chi.NewRouter()
+ 	r.Get("/", getGroups)
++	r.Get("/weights", getAllGroupWeights)
+ 
+ 	r.Route("/{name}", func(r chi.Router) {
+ 		r.Use(parseProxyName, findProxyByName)
+ 		r.Get("/", getGroup)
+ 		r.Get("/delay", getGroupDelay)
++		r.Get("/weights", getGroupWeights)
+ 	})
+ 	return r
+ }
+@@ -92,3 +95,31 @@ func getGroupDelay(w http.ResponseWriter, r *http.Request) {
+ 
+ 	render.JSON(w, r, dm)
+ }
++
++func getGroupWeights(w http.ResponseWriter, r *http.Request) {
++	proxy := r.Context().Value(CtxKeyProxy).(C.Proxy)
++	sg, ok := proxy.Adapter().(*outboundgroup.Smart)
++	if !ok {
++		render.Status(r, http.StatusBadRequest)
++		render.JSON(w, r, render.M{
++			"weights": []smart.NodeRank{},
++			"error":   "Not a Smart group",
++		})
++		return
++	}
++	render.JSON(w, r, render.M{
++		"weights": sg.Rankings(),
++	})
++}
++
++func getAllGroupWeights(w http.ResponseWriter, r *http.Request) {
++	result := make(map[string][]smart.NodeRank)
++	for _, p := range tunnel.Proxies() {
++		if sg, ok := p.Adapter().(*outboundgroup.Smart); ok {
++			result[sg.Name()] = sg.Rankings()
++		}
++	}
++	render.JSON(w, r, render.M{
++		"weights": result,
++	})
++}
+-- 
+2.51.0
+

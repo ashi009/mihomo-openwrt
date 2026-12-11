@@ -1,10 +1,10 @@
 # Native patch series
 
-The native build applies 18 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod)
+The native build applies 19 source patches across four upstream trees (plus 2 Bazel build-tooling patches for Gazelle and rules_go), declared in order inside [MODULE.bazel](MODULE.bazel). Numbering restarts in each directory. [Module pins](MODULE.bazel) · [Go dependencies](go.mod)
 
 ## Mihomo
 
-The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://github.com/MetaCubeX/mihomo/commit/5807ee08fd27a35b73eb38957953fd83ed75abcd) with `git am` in the order shown. The native build applies both to [vernesong/mihomo at 96feb2a1](https://github.com/vernesong/mihomo/commit/96feb2a175eb65b05ae2a60d222a279f90990695), followed by the seven router patches.
+The native build applies the two portable patches and eight router patches directly to [MetaCubeX/mihomo Alpha at 478af2a5](https://github.com/MetaCubeX/mihomo/commit/478af2a57c48bdb8e85f6ed93b2c3735e90ceabd).
 
 | Portable patch | Change |
 | --- | --- |
@@ -20,8 +20,9 @@ The first two patches also apply to stock [MetaCubeX Alpha at 5807ee08](https://
 | [0005 · DNS capture decisions](patches/mihomo/0005-dns-publish-real-ip-capture-decisions.patch) | Publish real IPv4 decisions to timed nftables sets before replying to LAN clients. Depends on portable 0001 and the native sing-tun code. Portable 0002 is optional. |
 | [0006 · Rule-driven DNS bypass](patches/mihomo/0006-rule-driven-dns-bypass.patch) | Evaluate `tunnel.MatchDomainDirect` for `dns-bypass-rules`, enforce Capture-Wins DNS publication, and flush resolver/`@dns4_direct` (`FlushCaptureDNSDirect`) on dynamic `Selector` switches. |
 | [0007 · Slim profile](patches/mihomo/0007-slim.patch) | Add `slim_*.go` replacements and `# gazelle:exclude` directives for `adapter`, `adapter/outbound`, `listener`, `listener/tproxy`, `rules/bundle`, `transport/jls`, and `transport/restls` so Gazelle auto-generates minimal `deps` without editing upstream `.go` files. |
+| [0008 · Native Smart group](patches/mihomo/0008-smart-group.patch) | Wire `type: smart` to [native/component/smart](native/component/smart/) (dual-window Beta reliability, regex cost multiplier, circuit-breaker cooldown, panic guard, bounded per-host stickiness, zero-copy-safe first-read observer, `cache.db` persistence) and expose `/group/weights` and `/cache/smart/flush` for Zashboard. |
 
-The build then copies the [native service and tailnet implementation](native/component/) into Mihomo.
+The build then resolves the [native service, smart group, and tailnet implementation](native/component/) into Mihomo.
 
 ## Tailscale v1.106.4
 

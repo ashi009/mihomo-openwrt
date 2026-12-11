@@ -1,0 +1,475 @@
+package smart
+
+import (
+	"bytes"
+	"io"
+	"math"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/metacubex/bbolt"
+	"github.com/metacubex/mihomo/common/buf"
+	N "github.com/metacubex/mihomo/common/net"
+	C "github.com/metacubex/mihomo/constant"
+)
+
+func TestCostParser(t *testing.T) {
+	cp, err := NewCostParser("", nil)
+	if err != nil {
+		t.Fatalf("default NewCostParser failed: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		want float64
+	}{
+		{"HK-0.5x-BGP", 0.5},
+		{"US 1.5X", 1.5},
+		{"US 纽约-0.01x", 0.01},
+		{"JP 2倍专线", 2.0},
+		{"SG ×3", 3.0},
+		{"TW-Regular", 1.0},
+		{"KR-0x-Free", minCostMultiplier},
+		{"XX-999x-Expensive", maxCostMultiplier},
+	}
+	for _, tc := range cases {
+		got := cp.Multiplier(tc.name)
+		if math.Abs(got-tc.want) > 1e-9 {
+			t.Errorf("Multiplier(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	if got, want := cp.Factor("HK-2x"), math.Pow(2, DefaultCostPower); math.Abs(got-want) > 1e-9 {
+		t.Errorf("Factor(2x) = %v, want %v", got, want)
+	}
+
+	zero := 0.0
+	cpZero, err := NewCostParser("", &zero)
+	if err != nil {
+		t.Fatalf("zero power NewCostParser failed: %v", err)
+	}
+	if got := cpZero.Factor("HK-5x"); got != 1.0 {
+		t.Errorf("zero-power Factor = %v, want 1.0", got)
+	}
+
+	cpCustom, err := NewCostParser(`\[rate=([0-9.]+)\]`, nil)
+	if err != nil {
+		t.Fatalf("custom NewCostParser failed: %v", err)
+	}
+	if got := cpCustom.Multiplier("node [rate=2.5]"); got != 2.5 {
+		t.Errorf("custom Multiplier = %v, want 2.5", got)
+	}
+
+	if _, err := NewCostParser("no-capture-group", nil); err == nil {
+		t.Fatal("expected error for regex without capture group")
+	}
+	neg := -0.5
+	if _, err := NewCostParser("", &neg); err == nil {
+		t.Fatal("expected error for negative cost-power")
+	}
+}
+
+func probeSeries(start time.Time, step time.Duration, delays ...uint16) []C.DelayHistory {
+	out := make([]C.DelayHistory, len(delays))
+	for i, d := range delays {
+		out[i] = C.DelayHistory{
+			Time:  start.Add(time.Duration(i) * step),
+			Delay: d,
+		}
+	}
+	return out
+}
+
+func TestDualWindowReliabilityAndDecay(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "test",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Steady node: 20/20 probes succeed at 120ms.
+	steadyHist := probeSeries(base, 5*time.Minute,
+		120, 120, 120, 120, 120, 120, 120, 120, 120, 120,
+		120, 120, 120, 120, 120, 120, 120, 120, 120, 120,
+	)
+	// Flaky node: faster (70ms), ~85% success overall (3 failures over 20 probes).
+	flakyHist := probeSeries(base, 5*time.Minute,
+		70, 70, 0, 70, 70, 70, 70, 0, 70, 70,
+		70, 70, 70, 0, 70, 70, 70, 70, 70, 70,
+	)
+
+	now = base.Add(100 * time.Minute)
+	proxies := []ProxySnapshot{
+		{Name: "flaky", Alive: true, History: flakyHist},
+		{Name: "steady", Alive: true, History: steadyHist},
+	}
+	if got := eng.Primary(proxies); got != "steady" {
+		t.Fatalf("Primary = %q, want steady (100%% 120ms should beat ~85%% 70ms)", got)
+	}
+
+	// After 24h idle decay, old failures in long window (halfLife 8h) decay significantly.
+	now = now.Add(48 * time.Hour)
+	ranks := eng.Rankings(proxies)
+	for _, r := range ranks {
+		if r.Name == "flaky" {
+			st := eng.ExportStats()["flaky"]
+			// After 48h (6 half-lives of 8h), betaLong decays by 2^-6 = 1/64 -> near prior.
+			_, rel, _ := eng.scoreNodeLocked("flaky", st, now)
+			if rel < 0.90 {
+				t.Fatalf("expected decayed reliability >= 0.90 after 48h, got %.3f", rel)
+			}
+		}
+	}
+}
+
+func TestHysteresisPreventsFlapping(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "test",
+		Tolerance: 20,
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxies := []ProxySnapshot{
+		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 100, 100, 100)},
+		{Name: "B", Alive: true, History: probeSeries(base, time.Minute, 110, 110, 110)},
+	}
+	now = base.Add(3 * time.Minute)
+	if got := eng.Primary(proxies); got != "A" {
+		t.Fatalf("initial Primary = %q, want A", got)
+	}
+
+	// B becomes slightly faster (90ms vs A 100ms): diff is ~10ms (< max(20, 15%)), keep A.
+	proxies[1].History = append(proxies[1].History, C.DelayHistory{Time: base.Add(4 * time.Minute), Delay: 75})
+	now = base.Add(4 * time.Minute)
+	if got := eng.Primary(proxies); got != "A" {
+		t.Fatalf("within hysteresis Primary = %q, want A", got)
+	}
+
+	// B drops cleanly to 40ms across probes: beats A by >20ms and >15%, should switch to B.
+	proxies[1].History = append(proxies[1].History,
+		C.DelayHistory{Time: base.Add(5 * time.Minute), Delay: 40},
+		C.DelayHistory{Time: base.Add(6 * time.Minute), Delay: 40},
+		C.DelayHistory{Time: base.Add(7 * time.Minute), Delay: 40},
+		C.DelayHistory{Time: base.Add(8 * time.Minute), Delay: 40},
+	)
+	now = base.Add(8 * time.Minute)
+	if got := eng.Primary(proxies); got != "B" {
+		t.Fatalf("after large improvement Primary = %q, want B", got)
+	}
+}
+
+func TestCooldownBackoffAndProbeRecovery(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "test",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxies := []ProxySnapshot{
+		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 50, 50)},
+		{Name: "B", Alive: true, History: probeSeries(base, time.Minute, 80, 80)},
+		{Name: "C", Alive: true, History: probeSeries(base, time.Minute, 90, 90)},
+	}
+	now = base.Add(2 * time.Minute)
+	if got := eng.Primary(proxies); got != "A" {
+		t.Fatalf("initial Primary = %q, want A", got)
+	}
+
+	// Single dial/first-byte failure puts A into 30s cooldown; B becomes primary.
+	eng.RecordNodeFailure("A", len(proxies))
+	cands := eng.SelectCandidates(proxies, "example.com", false)
+	if len(cands) != 3 || cands[0] != "B" || cands[2] != "A" {
+		t.Fatalf("candidates after 1st failure = %v, want [B C A]", cands)
+	}
+
+	// Still cooled down at +20s.
+	now = now.Add(20 * time.Second)
+	if got := eng.Primary(proxies); got != "B" {
+		t.Fatalf("at +20s Primary = %q, want B", got)
+	}
+
+	// A fresh healthcheck probe AFTER cooldownSetAt clears cooldown.
+	proxies[0].History = append(proxies[0].History, C.DelayHistory{Time: now.Add(time.Second), Delay: 50})
+	now = now.Add(2 * time.Second)
+	eng.Ingest(proxies)
+	if !eng.stats["A"].cooldownUntil.IsZero() {
+		t.Fatalf("expected A cooldownUntil cleared after fresh probe, got %v", eng.stats["A"].cooldownUntil)
+	}
+
+	// Repeated failures without recovery grow backoff exponentially: 30s -> 60s -> 120s.
+	eng.RecordDialSuccess("A", "")
+	eng.RecordNodeFailure("A", 5)
+	st := eng.stats["A"]
+	if d := st.cooldownUntil.Sub(now); d != 30*time.Second {
+		t.Fatalf("1st cooldown = %v, want 30s", d)
+	}
+	now = now.Add(31 * time.Second)
+	eng.RecordNodeFailure("A", 5)
+	if d := st.cooldownUntil.Sub(now); d != 60*time.Second {
+		t.Fatalf("2nd cooldown = %v, want 60s", d)
+	}
+}
+
+func TestGroupPanicGuard(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "test",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxies := []ProxySnapshot{
+		{Name: "N1", Alive: true, History: probeSeries(base, time.Minute, 50)},
+		{Name: "N2", Alive: true, History: probeSeries(base, time.Minute, 60)},
+		{Name: "N3", Alive: true, History: probeSeries(base, time.Minute, 70)},
+		{Name: "N4", Alive: true, History: probeSeries(base, time.Minute, 80)},
+	}
+	now = base.Add(time.Minute)
+	eng.Ingest(proxies)
+
+	// First failure: below threshold (4/2 = 2), normal cooldown.
+	eng.RecordNodeFailure("N1", 4)
+	// Second node fails within 15s: >= 50% of group -> Panic Guard trips, N2 must NOT be cooled down or penalized.
+	now = now.Add(2 * time.Second)
+	eng.RecordNodeFailure("N2", 4)
+
+	st2 := eng.stats["N2"]
+	if st2.BetaShort != 0 || st2.BetaLong != 0 {
+		t.Fatalf("Panic Guard failed: N2 beta mutated (short=%v, long=%v)", st2.BetaShort, st2.BetaLong)
+	}
+	if !st2.cooldownUntil.IsZero() {
+		t.Fatalf("Panic Guard failed: N2 entered cooldown %v", st2.cooldownUntil)
+	}
+}
+
+func TestHostStickinessLRUCapAndBypass(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "test",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := EffectiveHost("chat.openai.com.", netip.Addr{}); got != "openai.com" {
+		t.Fatalf("EffectiveHost(chat.openai.com.) = %q, want openai.com", got)
+	}
+	if got := EffectiveHost("api.example.co.jp", netip.Addr{}); got != "example.co.jp" {
+		t.Fatalf("EffectiveHost(api.example.co.jp) = %q, want example.co.jp", got)
+	}
+	if got := EffectiveHost("", netip.MustParseAddr("1.1.1.1")); got != "1.1.1.1" {
+		t.Fatalf("EffectiveHost(ip) = %q, want 1.1.1.1", got)
+	}
+
+	proxies := []ProxySnapshot{
+		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 80)},
+		{Name: "B", Alive: true, History: probeSeries(base, time.Minute, 100)},
+	}
+	now = base.Add(time.Minute)
+
+	// Pin example.com to B.
+	eng.RecordDialSuccess("B", "example.com")
+	cands := eng.SelectCandidates(proxies, "example.com", false)
+	if cands[0] != "B" {
+		t.Fatalf("expected pinned B first for example.com, got %v", cands)
+	}
+
+	// If B enters cooldown, SelectCandidates must immediately bypass B.
+	eng.RecordNodeFailure("B", 5)
+	cands = eng.SelectCandidates(proxies, "example.com", false)
+	if cands[0] != "A" {
+		t.Fatalf("expected cooldown to bypass pinned B, got %v", cands)
+	}
+
+	// Recover B, verify >1.5x degradation also unpins B.
+	eng.RecordDialSuccess("B", "example.com")
+	proxies[1].History = append(proxies[1].History,
+		C.DelayHistory{Time: now.Add(time.Second), Delay: 300},
+		C.DelayHistory{Time: now.Add(2 * time.Second), Delay: 300},
+		C.DelayHistory{Time: now.Add(3 * time.Second), Delay: 300},
+		C.DelayHistory{Time: now.Add(4 * time.Second), Delay: 300},
+	)
+	now = now.Add(5 * time.Second)
+	cands = eng.SelectCandidates(proxies, "example.com", false)
+	if cands[0] != "A" {
+		t.Fatalf("expected >1.5x degraded B to lose pin, got %v", cands)
+	}
+
+	// Verify LRU capacity cap (256).
+	for i := 0; i < 300; i++ {
+		eng.hosts.Pin("h"+string(rune('a'+i%26))+string(rune('a'+i/26))+".com", "A", now)
+	}
+	if len(eng.hosts.items) != defaultHostCapacity {
+		t.Fatalf("hostLRU size = %d, want %d", len(eng.hosts.items), defaultHostCapacity)
+	}
+}
+
+type mockSyscallConn struct {
+	N.ExtendedConn
+	readBuf bytes.Buffer
+	eofZero bool
+}
+
+func (m *mockSyscallConn) Chains() C.Chain                  { return nil }
+func (m *mockSyscallConn) ProviderChains() C.Chain          { return nil }
+func (m *mockSyscallConn) AppendToChains(C.ProxyAdapter)    {}
+func (m *mockSyscallConn) RemoteDestination() string        { return "" }
+func (m *mockSyscallConn) SyscallConn() (syscall.RawConn, error) {
+	return nil, nil
+}
+func (m *mockSyscallConn) Read(b []byte) (int, error) {
+	if m.eofZero {
+		return 0, io.EOF
+	}
+	return m.readBuf.Read(b)
+}
+func (m *mockSyscallConn) ReadBuffer(buffer *buf.Buffer) error {
+	if m.eofZero {
+		return io.EOF
+	}
+	_, err := buffer.ReadOnceFrom(&m.readBuf)
+	return err
+}
+
+func TestFirstReadCallbackConnPreservesUnwrapForSplice(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+
+	raw := &mockSyscallConn{
+		ExtendedConn: N.NewExtendedConn(left),
+	}
+	raw.readBuf.WriteString("hello")
+
+	calls := 0
+	var gotErr error
+	wrapped := NewFirstReadCallbackConn(raw, func(err error) {
+		calls++
+		gotErr = err
+	})
+
+	// Writer direction must peel immediately to raw syscall.Conn.
+	if w := N.UnwrapWriter(wrapped); w != raw {
+		t.Fatalf("UnwrapWriter(wrapped) = %T, want raw *mockSyscallConn", w)
+	}
+	// Reader direction stays wrapped before first read.
+	if r := N.UnwrapReader(wrapped); r != wrapped {
+		t.Fatalf("UnwrapReader before first read = %T, want wrapped", r)
+	}
+
+	b := make([]byte, 8)
+	n, err := wrapped.Read(b)
+	if err != nil || n != 5 {
+		t.Fatalf("first Read = (%d, %v), want (5, nil)", n, err)
+	}
+	if calls != 1 || gotErr != nil {
+		t.Fatalf("callback = (%d, %v), want (1, nil)", calls, gotErr)
+	}
+
+	// After first read, Reader must peel cleanly all the way to raw syscall.Conn!
+	if r := N.UnwrapReader(wrapped); r != raw {
+		t.Fatalf("UnwrapReader after first read = %T, want raw *mockSyscallConn", r)
+	}
+
+	// 0-byte EOF on first ReadBuffer must report io.EOF.
+	rawEOF := &mockSyscallConn{
+		ExtendedConn: N.NewExtendedConn(left),
+		eofZero:      true,
+	}
+	var eofErr error
+	wrappedEOF := NewFirstReadCallbackConn(rawEOF, func(err error) {
+		eofErr = err
+	})
+	rb := buf.New()
+	defer rb.Release()
+	_ = wrappedEOF.ReadBuffer(rb)
+	if eofErr != io.EOF {
+		t.Fatalf("0-byte EOF first ReadBuffer callback err = %v, want io.EOF", eofErr)
+	}
+}
+
+func TestStorePersistenceAndLegacyTolerance(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cache.db")
+	db, err := bbolt.Open(dbPath, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng, err := NewEngine(Config{
+		GroupName: "JP",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng.Ingest([]ProxySnapshot{
+		{Name: "jp1", Alive: true, History: probeSeries(base, time.Minute, 50, 60)},
+		{Name: "stale", Alive: true, History: probeSeries(base, time.Minute, 100)},
+	})
+	if err := SaveGroup(db, "JP", eng.ExportStats()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a corrupt/legacy entry under the same prefix; LoadGroup must ignore it.
+	_ = db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(smartStatsBucket)
+		return b.Put(append(groupKeyPrefix("JP"), []byte("legacy-binary")...), []byte{0xff, 0x00, 0x01})
+	})
+
+	// Prune stale when saving again without it.
+	stats := eng.ExportStats()
+	delete(stats, "stale")
+	if err := SaveGroup(db, "JP", stats); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := LoadGroup(db, "JP")
+	if len(loaded) != 1 || loaded["jp1"] == nil {
+		t.Fatalf("LoadGroup returned %+v, want only jp1", loaded)
+	}
+
+	// Import 8h later: long-window values decay by 0.5x.
+	now = base.Add(8 * time.Hour)
+	eng2, _ := NewEngine(Config{
+		GroupName: "JP",
+		Now:       func() time.Time { return now },
+	})
+	eng2.ImportStats(loaded)
+	st2 := eng2.ExportStats()["jp1"]
+	if math.Abs(st2.AlphaLong-1.0) > 0.05 {
+		t.Fatalf("expected AlphaLong decayed to ~1.0 after 8h, got %.3f", st2.AlphaLong)
+	}
+
+	if err := FlushAll(db); err != nil {
+		t.Fatal(err)
+	}
+	if after := LoadGroup(db, "JP"); len(after) != 0 {
+		t.Fatalf("expected empty after FlushAll, got %+v", after)
+	}
+}

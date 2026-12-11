@@ -1,6 +1,6 @@
 # mihomo-openwrt
 
-面向 OpenWrt 的单进程 Mihomo Smart + Tailscale 原生路由服务。
+面向 OpenWrt 的单进程 Mihomo + Tailscale 原生路由服务（基于上游 `MetaCubeX/mihomo` 并内置轻量可靠性加权 `Smart` 策略组）。
 使用内核 TUN，不引入 gVisor；通过 Jsonnet 生成配置，procd 管理生命周期，
 Zashboard 提供运行界面。无需 ShellCrash 或独立 Tailscale/LuCI 应用。
 

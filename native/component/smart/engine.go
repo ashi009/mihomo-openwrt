@@ -1,0 +1,546 @@
+package smart
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+
+	C "github.com/metacubex/mihomo/constant"
+)
+
+const (
+	shortHalfLife   = 30 * time.Minute
+	shortPriorAlpha = 2.0
+	shortPriorBeta  = 0.05
+
+	longHalfLife   = 8 * time.Hour
+	longPriorAlpha = 4.0
+	longPriorBeta  = 0.1
+
+	rttLambda             = 0.3
+	untestedRTTMs         = 500.0
+	failPenaltyMs         = 400.0
+	defaultToleranceMs    = 20
+	hysteresisRelFraction = 0.15
+	stickyMaxDegradeRatio = 1.5
+
+	dialCreditMinInterval = 5 * time.Second
+	dialCreditAlpha       = 0.25
+
+	baseCooldown = 30 * time.Second
+	maxCooldown  = 300 * time.Second
+	panicWindow  = 15 * time.Second
+)
+
+// NodeRank matches the Zashboard /group/weights payload element shape.
+type NodeRank struct {
+	Name string `json:"Name"`
+	Rank string `json:"Rank"`
+}
+
+// Config configures a group's Smart Engine.
+type Config struct {
+	GroupName string
+	Tolerance uint16
+	CostRegex string
+	CostPower *float64
+	Now       func() time.Time
+}
+
+// ProxySnapshot provides the current proxy state and URLTest history needed by Engine.
+type ProxySnapshot struct {
+	Name       string
+	Alive      bool
+	SupportUDP bool
+	History    []C.DelayHistory
+}
+
+// NodeStats holds decaying reliability and RTT statistics for one proxy node.
+type NodeStats struct {
+	AlphaShort    float64   `json:"as"`
+	BetaShort     float64   `json:"bs"`
+	AlphaLong     float64   `json:"al"`
+	BetaLong      float64   `json:"bl"`
+	RTTEWMA       float64   `json:"rtt"`
+	JitterEWMA    float64   `json:"jit"`
+	HasRTT        bool      `json:"has_rtt"`
+	UpdatedAt     time.Time `json:"updated"`
+	LastProbeNano int64     `json:"last_probe"`
+
+	// Runtime-only circuit-breaker state (not persisted across restarts).
+	consecFails    int
+	cooldownUntil  time.Time
+	cooldownSetAt  time.Time
+	lastDialCredit time.Time
+}
+
+type rankedNode struct {
+	name          string
+	idx           int
+	alive         bool
+	inCooldown    bool
+	cooldownUntil time.Time
+	hasRTT        bool
+	score         float64
+	rel           float64
+	mult          float64
+}
+
+// Engine implements dual-window reliability scoring, cost-aware selection, hysteresis,
+// circuit-breaker cooldown, panic protection, and bounded per-host stickiness.
+type Engine struct {
+	groupName  string
+	tolerance  uint16
+	costParser *CostParser
+	nowFn      func() time.Time
+
+	mu              sync.Mutex
+	stats           map[string]*NodeStats
+	currentPrimary  string
+	hosts           *hostLRU
+	recentFailNodes map[string]time.Time
+}
+
+// NewEngine constructs an Engine from cfg.
+func NewEngine(cfg Config) (*Engine, error) {
+	cp, err := NewCostParser(cfg.CostRegex, cfg.CostPower)
+	if err != nil {
+		return nil, err
+	}
+	tol := cfg.Tolerance
+	if tol == 0 {
+		tol = defaultToleranceMs
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &Engine{
+		groupName:       cfg.GroupName,
+		tolerance:       tol,
+		costParser:      cp,
+		nowFn:           nowFn,
+		stats:           make(map[string]*NodeStats),
+		hosts:           newHostLRU(defaultHostCapacity, defaultPinTTL),
+		recentFailNodes: make(map[string]time.Time),
+	}, nil
+}
+
+// GroupName returns the configured group name.
+func (e *Engine) GroupName() string {
+	return e.groupName
+}
+
+// Ingest absorbs newly recorded URLTest DelayHistory entries from proxies.
+func (e *Engine) Ingest(proxies []ProxySnapshot) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.ingestLocked(proxies, e.nowFn())
+}
+
+// SelectCandidates returns ordered proxy names for dialing host (normalized via EffectiveHost).
+func (e *Engine) SelectCandidates(proxies []ProxySnapshot, host string, isUDP bool) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	_, eligible, cooled, dead := e.selectLocked(proxies, isUDP, now)
+
+	if host != "" && len(eligible) > 0 {
+		if pinned := e.hosts.Get(host, now); pinned != "" {
+			for i := range eligible {
+				if eligible[i].name != pinned {
+					continue
+				}
+				if i == 0 || !eligible[0].hasRTT || eligible[i].score <= stickyMaxDegradeRatio*eligible[0].score {
+					if i > 0 {
+						chosen := eligible[i]
+						copy(eligible[1:i+1], eligible[:i])
+						eligible[0] = chosen
+					}
+					e.hosts.Pin(host, pinned, now)
+				}
+				break
+			}
+		}
+	}
+
+	out := make([]string, 0, len(eligible)+len(cooled)+len(dead))
+	for _, n := range eligible {
+		out = append(out, n.name)
+	}
+	for _, n := range cooled {
+		out = append(out, n.name)
+	}
+	for _, n := range dead {
+		out = append(out, n.name)
+	}
+	if len(out) == 0 && len(proxies) > 0 {
+		for _, p := range proxies {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// Primary returns the group's current best non-host-specific proxy name.
+func (e *Engine) Primary(proxies []ProxySnapshot) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	primary, _, _, _ := e.selectLocked(proxies, false, e.nowFn())
+	if primary != "" {
+		return primary
+	}
+	if len(proxies) > 0 {
+		return proxies[0].Name
+	}
+	return ""
+}
+
+// RecordNodeFailure applies a node-level reliability penalty and exponential cooldown
+// unless group-level Panic Guard detects simultaneous failures across >= half the group.
+func (e *Engine) RecordNodeFailure(node string, totalNodes int) {
+	if node == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	for name, ts := range e.recentFailNodes {
+		if now.Sub(ts) > panicWindow {
+			delete(e.recentFailNodes, name)
+		}
+	}
+	e.recentFailNodes[node] = now
+
+	threshold := totalNodes / 2
+	if threshold < 2 {
+		threshold = 2
+	}
+	if len(e.recentFailNodes) >= threshold {
+		return
+	}
+
+	st := e.getOrCreateStatsLocked(node, now)
+	decayStats(st, now)
+	st.BetaShort += 1.0
+	st.BetaLong += 1.0
+	st.consecFails++
+
+	shift := min(st.consecFails-1, 4)
+	backoff := min(baseCooldown<<shift, maxCooldown)
+	st.cooldownUntil = now.Add(backoff)
+	st.cooldownSetAt = now
+
+	if e.currentPrimary == node {
+		e.currentPrimary = ""
+	}
+}
+
+// RecordDialSuccess clears runtime cooldown, credits rate-limited reliability, and pins host.
+func (e *Engine) RecordDialSuccess(node, host string) {
+	if node == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	delete(e.recentFailNodes, node)
+
+	st := e.getOrCreateStatsLocked(node, now)
+	st.consecFails = 0
+	st.cooldownUntil = time.Time{}
+
+	if st.lastDialCredit.IsZero() || now.Sub(st.lastDialCredit) >= dialCreditMinInterval {
+		decayStats(st, now)
+		st.AlphaShort += dialCreditAlpha
+		st.AlphaLong += dialCreditAlpha
+		st.lastDialCredit = now
+	}
+
+	if host != "" {
+		e.hosts.Pin(host, node, now)
+	}
+}
+
+// Rankings returns Zashboard-compatible node rankings and compact score/reliability labels.
+func (e *Engine) Rankings(proxies []ProxySnapshot) []NodeRank {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	_, eligible, cooled, dead := e.selectLocked(proxies, false, now)
+
+	ranks := make([]NodeRank, 0, len(eligible)+len(cooled)+len(dead))
+	appendList := func(nodes []rankedNode) {
+		for _, n := range nodes {
+			ranks = append(ranks, NodeRank{
+				Name: n.name,
+				Rank: formatRankLabel(n, now),
+			})
+		}
+	}
+	appendList(eligible)
+	appendList(cooled)
+	appendList(dead)
+	return ranks
+}
+
+func formatRankLabel(n rankedNode, now time.Time) string {
+	relPct := int(math.Round(n.rel * 100))
+	if n.inCooldown {
+		rem := max(int(math.Ceil(n.cooldownUntil.Sub(now).Seconds())), 1)
+		return fmt.Sprintf("CD %ds · %d%%", rem, relPct)
+	}
+	if !n.alive {
+		return "down"
+	}
+	if !n.hasRTT {
+		return "--"
+	}
+	if math.Abs(n.mult-1.0) > 1e-6 {
+		return fmt.Sprintf("%d%% · %gx · %.0f", relPct, n.mult, n.score)
+	}
+	return fmt.Sprintf("%d%% · %.0f", relPct, n.score)
+}
+
+// ExportStats returns deep copies of persisted NodeStats keyed by proxy name.
+func (e *Engine) ExportStats() map[string]*NodeStats {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	out := make(map[string]*NodeStats, len(e.stats))
+	for name, st := range e.stats {
+		cp := *st
+		cp.consecFails = 0
+		cp.cooldownUntil = time.Time{}
+		cp.cooldownSetAt = time.Time{}
+		cp.lastDialCredit = time.Time{}
+		out[name] = &cp
+	}
+	return out
+}
+
+// ImportStats restores previously persisted NodeStats, decaying them to current time.
+func (e *Engine) ImportStats(saved map[string]*NodeStats) {
+	if len(saved) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	for name, st := range saved {
+		if st == nil {
+			continue
+		}
+		cp := *st
+		cp.consecFails = 0
+		cp.cooldownUntil = time.Time{}
+		cp.cooldownSetAt = time.Time{}
+		cp.lastDialCredit = time.Time{}
+		decayStats(&cp, now)
+		e.stats[name] = &cp
+	}
+}
+
+// Reset clears all learned node statistics, host pins, and circuit-breaker state.
+func (e *Engine) Reset() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	clear(e.stats)
+	e.currentPrimary = ""
+	e.hosts.Reset()
+	clear(e.recentFailNodes)
+}
+
+func (e *Engine) getOrCreateStatsLocked(name string, now time.Time) *NodeStats {
+	st, ok := e.stats[name]
+	if !ok {
+		st = &NodeStats{UpdatedAt: now}
+		e.stats[name] = st
+	}
+	return st
+}
+
+func (e *Engine) ingestLocked(proxies []ProxySnapshot, now time.Time) {
+	for _, p := range proxies {
+		st := e.getOrCreateStatsLocked(p.Name, now)
+		if len(p.History) == 0 {
+			continue
+		}
+
+		var fresh []C.DelayHistory
+		for _, h := range p.History {
+			if h.Time.IsZero() {
+				continue
+			}
+			if h.Time.UnixNano() > st.LastProbeNano {
+				fresh = append(fresh, h)
+			}
+		}
+		if len(fresh) == 0 {
+			continue
+		}
+		slices.SortFunc(fresh, func(a, b C.DelayHistory) int {
+			return a.Time.Compare(b.Time)
+		})
+
+		for _, h := range fresh {
+			decayStats(st, h.Time)
+			if h.Delay > 0 {
+				st.AlphaShort += 1.0
+				st.AlphaLong += 1.0
+				d := float64(h.Delay)
+				if !st.HasRTT {
+					st.RTTEWMA = d
+					st.JitterEWMA = 0
+					st.HasRTT = true
+				} else {
+					diff := math.Abs(d - st.RTTEWMA)
+					st.JitterEWMA = (1-rttLambda)*st.JitterEWMA + rttLambda*diff
+					st.RTTEWMA = (1-rttLambda)*st.RTTEWMA + rttLambda*d
+				}
+				if !st.cooldownUntil.IsZero() && h.Time.After(st.cooldownSetAt) {
+					st.cooldownUntil = time.Time{}
+					st.consecFails /= 2
+				}
+			} else {
+				st.BetaShort += 1.0
+				st.BetaLong += 1.0
+			}
+			st.LastProbeNano = h.Time.UnixNano()
+		}
+	}
+}
+
+func (e *Engine) selectLocked(proxies []ProxySnapshot, isUDP bool, now time.Time) (string, []rankedNode, []rankedNode, []rankedNode) {
+	e.ingestLocked(proxies, now)
+
+	eligible := make([]rankedNode, 0, len(proxies))
+	var cooled []rankedNode
+	var dead []rankedNode
+
+	for idx, p := range proxies {
+		if isUDP && !p.SupportUDP {
+			continue
+		}
+		st := e.getOrCreateStatsLocked(p.Name, now)
+		score, rel, mult := e.scoreNodeLocked(p.Name, st, now)
+		inCooldown := !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil)
+		item := rankedNode{
+			name:          p.Name,
+			idx:           idx,
+			alive:         p.Alive,
+			inCooldown:    inCooldown,
+			cooldownUntil: st.cooldownUntil,
+			hasRTT:        st.HasRTT,
+			score:         score,
+			rel:           rel,
+			mult:          mult,
+		}
+		switch {
+		case p.Alive && !inCooldown:
+			eligible = append(eligible, item)
+		case p.Alive && inCooldown:
+			cooled = append(cooled, item)
+		default:
+			dead = append(dead, item)
+		}
+	}
+
+	sortByScore := func(items []rankedNode) {
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].hasRTT != items[j].hasRTT {
+				return items[i].hasRTT
+			}
+			if items[i].score != items[j].score {
+				return items[i].score < items[j].score
+			}
+			return items[i].idx < items[j].idx
+		})
+	}
+	sortByScore(eligible)
+	sort.SliceStable(cooled, func(i, j int) bool {
+		if !cooled[i].cooldownUntil.Equal(cooled[j].cooldownUntil) {
+			return cooled[i].cooldownUntil.Before(cooled[j].cooldownUntil)
+		}
+		return cooled[i].score < cooled[j].score
+	})
+	sortByScore(dead)
+
+	primary := ""
+	if len(eligible) > 0 {
+		best := eligible[0]
+		kept := false
+		if e.currentPrimary != "" && e.currentPrimary != best.name {
+			for i := 1; i < len(eligible); i++ {
+				if eligible[i].name == e.currentPrimary {
+					cur := eligible[i]
+					if cur.hasRTT || !best.hasRTT {
+						margin := max(float64(e.tolerance), hysteresisRelFraction*cur.score)
+						if best.score >= cur.score-margin {
+							copy(eligible[1:i+1], eligible[:i])
+							eligible[0] = cur
+							kept = true
+						}
+					}
+					break
+				}
+			}
+		}
+		if !kept {
+			e.currentPrimary = eligible[0].name
+		}
+		primary = eligible[0].name
+	} else if len(cooled) > 0 {
+		primary = cooled[0].name
+	} else if len(dead) > 0 {
+		primary = dead[0].name
+	}
+
+	return primary, eligible, cooled, dead
+}
+
+func (e *Engine) scoreNodeLocked(name string, st *NodeStats, now time.Time) (score, rel, mult float64) {
+	snap := *st
+	decayStats(&snap, now)
+
+	rShort := (snap.AlphaShort + shortPriorAlpha) / (snap.AlphaShort + snap.BetaShort + shortPriorAlpha + shortPriorBeta)
+	rLong := (snap.AlphaLong + longPriorAlpha) / (snap.AlphaLong + snap.BetaLong + longPriorAlpha + longPriorBeta)
+	rel = min(rShort, rLong)
+
+	rttEff := untestedRTTMs
+	if snap.HasRTT {
+		rttEff = snap.RTTEWMA + 0.5*snap.JitterEWMA
+	}
+	base := rttEff/(rel*rel) + failPenaltyMs*(1.0-rel)
+	mult = e.costParser.Multiplier(name)
+	score = base * e.costParser.Factor(name)
+	return score, rel, mult
+}
+
+func decayStats(st *NodeStats, now time.Time) {
+	if st.UpdatedAt.IsZero() {
+		st.UpdatedAt = now
+		return
+	}
+	dt := now.Sub(st.UpdatedAt)
+	if dt <= 0 {
+		return
+	}
+	shortDecay := math.Pow(0.5, dt.Seconds()/shortHalfLife.Seconds())
+	longDecay := math.Pow(0.5, dt.Seconds()/longHalfLife.Seconds())
+	st.AlphaShort *= shortDecay
+	st.BetaShort *= shortDecay
+	st.AlphaLong *= longDecay
+	st.BetaLong *= longDecay
+	st.UpdatedAt = now
+}
