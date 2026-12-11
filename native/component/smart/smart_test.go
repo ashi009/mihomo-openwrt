@@ -2,6 +2,8 @@ package smart
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"math"
 	"net"
@@ -606,5 +608,163 @@ func TestFirstByteConsecutiveFailureThreshold(t *testing.T) {
 	now = now.Add(5 * time.Second)
 	if eng.RecordFirstByteFailure("A", len(proxies)) {
 		t.Fatalf("RecordFirstByteSuccess should have reset first-byte streak")
+	}
+}
+
+func TestAttemptContextBudget(t *testing.T) {
+	// 5s parent with remaining candidates gets ~2.5s budget.
+	ctx5, cancel5 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel5()
+	sub5, subCancel5 := AttemptContext(ctx5, true)
+	defer subCancel5()
+	d5, _ := sub5.Deadline()
+	if rem := time.Until(d5); rem < 2200*time.Millisecond || rem > 2600*time.Millisecond {
+		t.Fatalf("5s parent budget = %v, want ~2.5s", rem)
+	}
+
+	// 2.5s parent (>2s split threshold) gets clamped to minAttemptTimeout (1.5s).
+	ctx25, cancel25 := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel25()
+	sub25, subCancel25 := AttemptContext(ctx25, true)
+	defer subCancel25()
+	d25, _ := sub25.Deadline()
+	if rem := time.Until(d25); rem < 1200*time.Millisecond || rem > 1600*time.Millisecond {
+		t.Fatalf("2.5s parent budget = %v, want ~1.5s", rem)
+	}
+
+	// <= 2s remaining keeps parent deadline untouched.
+	ctx18, cancel18 := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+	defer cancel18()
+	parentDeadline, _ := ctx18.Deadline()
+	sub18, subCancel18 := AttemptContext(ctx18, true)
+	defer subCancel18()
+	d18, _ := sub18.Deadline()
+	if !d18.Equal(parentDeadline) {
+		t.Fatalf("1.8s parent should keep exact parent deadline %v, got %v", parentDeadline, d18)
+	}
+
+	// hasNext=false keeps parent deadline untouched.
+	parentDeadline5, _ := ctx5.Deadline()
+	subLast, subCancelLast := AttemptContext(ctx5, false)
+	defer subCancelLast()
+	dLast, _ := subLast.Deadline()
+	if !dLast.Equal(parentDeadline5) {
+		t.Fatalf("hasNext=false should keep parent deadline %v, got %v", parentDeadline5, dLast)
+	}
+
+	// Background context without deadline gets capped at maxAttemptTimeout (~2.5s).
+	subBg, subCancelBg := AttemptContext(context.Background(), true)
+	defer subCancelBg()
+	dBg, ok := subBg.Deadline()
+	if !ok {
+		t.Fatal("background context with hasNext=true must get a deadline")
+	}
+	if rem := time.Until(dBg); rem < 2200*time.Millisecond || rem > 2600*time.Millisecond {
+		t.Fatalf("background budget = %v, want ~2.5s", rem)
+	}
+}
+
+func TestDialBlackholeTimeoutFailoverAndCancel(t *testing.T) {
+	origMin, origMax, origSplit := minAttemptTimeout, maxAttemptTimeout, minSplitRemaining
+	minAttemptTimeout = 20 * time.Millisecond
+	maxAttemptTimeout = 30 * time.Millisecond
+	minSplitRemaining = 25 * time.Millisecond
+	t.Cleanup(func() {
+		minAttemptTimeout, maxAttemptTimeout, minSplitRemaining = origMin, origMax, origSplit
+	})
+
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	now := base
+	eng := newTestEngine(t, Config{}, func() time.Time { return now })
+
+	proxies := []ProxySnapshot{
+		{Name: "A", Alive: true, History: probeSeries(base, time.Minute, 50)},
+		{Name: "B", Alive: true, History: probeSeries(base, time.Minute, 100)},
+		{Name: "C", Alive: true, History: probeSeries(base, time.Minute, 150)},
+	}
+	now = base.Add(2 * time.Minute)
+	eng.Ingest(proxies)
+
+	rankOf := func(name string) NodeRank {
+		for _, r := range eng.Rankings(proxies) {
+			if r.Name == name {
+				return r
+			}
+		}
+		t.Fatalf("missing node %q", name)
+		return NodeRank{}
+	}
+
+	// 1. A is a SYN blackhole (blocks until attemptCtx expires); Dial must fail over to B and cool down A.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel1()
+	var tried1 []string
+	gotConn, gotNode, err := Dial(ctx1, eng, proxies, "example.com", false, nil, func(attemptCtx context.Context, name string) (string, error) {
+		tried1 = append(tried1, name)
+		if name == "A" {
+			<-attemptCtx.Done()
+			return "", attemptCtx.Err()
+		}
+		return "conn-" + name, nil
+	})
+	if err != nil || gotConn != "conn-B" || gotNode != "B" {
+		t.Fatalf("blackhole failover = (%q, %q, %v), want (conn-B, B, nil)", gotConn, gotNode, err)
+	}
+	if len(tried1) != 2 || tried1[0] != "A" || tried1[1] != "B" {
+		t.Fatalf("tried1 = %v, want [A B]", tried1)
+	}
+	if rA := rankOf("A"); rA.CooldownSec <= 0 {
+		t.Fatalf("expected blackhole A to enter cooldown, got %+v", rA)
+	}
+
+	// 2. Subsequent Dial skips cooled-down A and hits B on the first attempt.
+	var tried2 []string
+	_, gotNode2, err := Dial(context.Background(), eng, proxies, "other.com", false, nil, func(attemptCtx context.Context, name string) (string, error) {
+		tried2 = append(tried2, name)
+		return "conn-" + name, nil
+	})
+	if err != nil || gotNode2 != "B" || len(tried2) != 1 || tried2[0] != "B" {
+		t.Fatalf("second dial = (node=%q, tried=%v, err=%v), want B on 1st attempt", gotNode2, tried2, err)
+	}
+
+	// 3. Even when parent deadline expires on the sole healthy attempt, the timed-out node MUST enter cooldown.
+	now = now.Add(panicWindow + time.Second)
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel3()
+	onlyB := []ProxySnapshot{
+		{Name: "B", Alive: true, History: probeSeries(base, time.Minute, 100)},
+		{Name: "C", Alive: true, History: probeSeries(base, time.Minute, 150)},
+		{Name: "D", Alive: true, History: probeSeries(base, time.Minute, 200)},
+	}
+	eng.Ingest(onlyB)
+	_, _, err = Dial(ctx3, eng, onlyB, "slow.com", false, nil, func(attemptCtx context.Context, name string) (string, error) {
+		<-attemptCtx.Done()
+		return "", attemptCtx.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("parent deadline err = %v, want DeadlineExceeded", err)
+	}
+	if rB := func() NodeRank {
+		for _, r := range eng.Rankings(onlyB) {
+			if r.Name == "B" {
+				return r
+			}
+		}
+		return NodeRank{}
+	}(); rB.CooldownSec <= 0 {
+		t.Fatalf("expected B to enter cooldown after parent DeadlineExceeded, got %+v", rB)
+	}
+
+	// 4. Caller context.Canceled must return Canceled WITHOUT penalizing or cooling down C.
+	ctx4, cancel4 := context.WithCancel(context.Background())
+	_, _, err = Dial(ctx4, eng, onlyB, "cancel.com", false, nil, func(attemptCtx context.Context, name string) (string, error) {
+		cancel4()
+		return "", context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel err = %v, want Canceled", err)
+	}
+	if stC := eng.stats["C"]; stC.BetaShort != 0 || !stC.cooldownUntil.IsZero() {
+		t.Fatalf("C must not be penalized on context.Canceled: beta=%v cooldown=%v", stC.BetaShort, stC.cooldownUntil)
 	}
 }

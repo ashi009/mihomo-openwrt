@@ -2,6 +2,8 @@ package smart
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -32,6 +34,13 @@ const (
 	panicWindow      = 15 * time.Second
 	firstByteWindow  = 60 * time.Second
 	firstByteMaxErrs = 2
+	maxDialAttempts  = 3
+)
+
+var (
+	minAttemptTimeout = 1500 * time.Millisecond
+	maxAttemptTimeout = 2500 * time.Millisecond
+	minSplitRemaining = 2 * time.Second
 )
 
 // NodeRank matches the Zashboard /group/weights payload element shape while exposing
@@ -205,6 +214,64 @@ func (e *Engine) Primary(proxies []ProxySnapshot) string {
 		return proxies[0].Name
 	}
 	return ""
+}
+
+// AttemptContext caps a single dial attempt when fallback candidates remain.
+func AttemptContext(ctx context.Context, hasNext bool) (context.Context, context.CancelFunc) {
+	if !hasNext {
+		return ctx, func() {}
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithTimeout(ctx, maxAttemptTimeout)
+	}
+	rem := time.Until(deadline)
+	if rem <= minSplitRemaining {
+		return ctx, func() {}
+	}
+	budget := min(max(rem/2, minAttemptTimeout), maxAttemptTimeout)
+	return context.WithTimeout(ctx, budget)
+}
+
+// Dial attempts up to maxDialAttempts ranked candidates, recording node failures
+// for timeouts and transport errors while skipping penalties on caller cancellation.
+func Dial[T any](
+	ctx context.Context,
+	e *Engine,
+	proxies []ProxySnapshot,
+	host string,
+	isUDP bool,
+	isNonNodeErr func(error) bool,
+	dial func(context.Context, string) (T, error),
+) (T, string, error) {
+	candidates := e.SelectCandidates(proxies, host, isUDP)
+	attempts := min(len(candidates), maxDialAttempts)
+
+	var zero T
+	var finalErr error
+	for i := 0; i < attempts; i++ {
+		name := candidates[i]
+		attemptCtx, cancel := AttemptContext(ctx, i+1 < attempts)
+		conn, err := dial(attemptCtx, name)
+		cancel()
+		if err == nil {
+			return conn, name, nil
+		}
+
+		finalErr = err
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || (isNonNodeErr != nil && isNonNodeErr(err)) {
+			return zero, "", err
+		}
+		e.RecordNodeFailure(name, len(proxies))
+		if ctx.Err() != nil {
+			return zero, "", err
+		}
+	}
+
+	if finalErr == nil {
+		finalErr = errors.New("no available proxy")
+	}
+	return zero, "", finalErr
 }
 
 func (e *Engine) panicGuardTrippedLocked(node string, totalNodes int, now time.Time) bool {

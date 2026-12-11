@@ -6,7 +6,7 @@ Subject: [PATCH] feat(smart): replace fork smart with native SRE smart group
 
 ---
  adapter/outboundgroup/parser.go |   7 +
- adapter/outboundgroup/smart.go  | 368 ++++++++++++++++++++++++++++++++
+ adapter/outboundgroup/smart.go  | 339 ++++++++++++++++++++++++++++++++
  adapter/outboundgroup/util.go   |   2 +
  constant/adapters.go            |   4 +
  hub/executor/executor.go        |  14 ++
@@ -38,7 +38,7 @@ new file mode 100644
 index 0000000..4a641e6
 --- /dev/null
 +++ b/adapter/outboundgroup/smart.go
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,339 @@
 +package outboundgroup
 +
 +import (
@@ -58,8 +58,6 @@ index 0000000..4a641e6
 +	C "github.com/metacubex/mihomo/constant"
 +	P "github.com/metacubex/mihomo/constant/provider"
 +)
-+
-+const smartMaxDialAttempts = 3
 +
 +type SmartOption struct {
 +	Tolerance uint16   `group:"tolerance,omitempty"`
@@ -168,8 +166,15 @@ index 0000000..4a641e6
 +	return nil
 +}
 +
-+func isFatalDialError(ctx context.Context, err error) bool {
-+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, resolver.ErrIPNotFound)
++func isNonNodeDialError(err error) bool {
++	return errors.Is(err, resolver.ErrIPNotFound)
++}
++
++func (s *Smart) notifyDialError(ctx context.Context, err error) {
++	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || isNonNodeDialError(err) {
++		return
++	}
++	s.onDialFailed(C.Smart, err, s.healthCheck)
 +}
 +
 +func (s *Smart) wrapTCPConn(c C.Conn, p C.Proxy, host string, totalNodes int) C.Conn {
@@ -200,44 +205,6 @@ index 0000000..4a641e6
 +	})
 +}
 +
-+func dialSmart[T any](
-+	s *Smart,
-+	ctx context.Context,
-+	proxies []C.Proxy,
-+	host string,
-+	isUDP bool,
-+	dial func(C.Proxy) (T, error),
-+) (T, C.Proxy, error) {
-+	snaps, byName := s.snapshotsByName(proxies)
-+	candidates := s.engine.SelectCandidates(snaps, host, isUDP)
-+	attempts := min(len(candidates), smartMaxDialAttempts)
-+
-+	var zero T
-+	var finalErr error
-+	for i := 0; i < attempts; i++ {
-+		p := byName[candidates[i]]
-+		if p == nil {
-+			continue
-+		}
-+		conn, err := dial(p)
-+		if err != nil {
-+			finalErr = err
-+			if isFatalDialError(ctx, err) {
-+				return zero, nil, err
-+			}
-+			s.engine.RecordNodeFailure(p.Name(), len(proxies))
-+			continue
-+		}
-+		return conn, p, nil
-+	}
-+
-+	if finalErr == nil {
-+		finalErr = errors.New("no available proxy")
-+	}
-+	s.onDialFailed(C.Smart, finalErr, s.healthCheck)
-+	return zero, nil, finalErr
-+}
-+
 +func (s *Smart) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
 +	proxies := s.GetProxies(true)
 +	if p := s.selectedProxy(proxies); p != nil {
@@ -260,13 +227,15 @@ index 0000000..4a641e6
 +	}
 +
 +	host := hostFromMetadata(metadata)
-+	c, p, err := dialSmart(s, ctx, proxies, host, false, func(p C.Proxy) (C.Conn, error) {
-+		return p.DialContext(ctx, metadata)
++	snaps, byName := s.snapshotsByName(proxies)
++	c, name, err := smart.Dial(ctx, s.engine, snaps, host, false, isNonNodeDialError, func(attemptCtx context.Context, name string) (C.Conn, error) {
++		return byName[name].DialContext(attemptCtx, metadata)
 +	})
 +	if err != nil {
++		s.notifyDialError(ctx, err)
 +		return nil, err
 +	}
-+	return s.wrapTCPConn(c, p, host, len(proxies)), nil
++	return s.wrapTCPConn(c, byName[name], host, len(proxies)), nil
 +}
 +
 +func (s *Smart) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
@@ -282,13 +251,15 @@ index 0000000..4a641e6
 +	}
 +
 +	host := hostFromMetadata(metadata)
-+	pc, p, err := dialSmart(s, ctx, proxies, host, true, func(p C.Proxy) (C.PacketConn, error) {
-+		return p.ListenPacketContext(ctx, metadata)
++	snaps, byName := s.snapshotsByName(proxies)
++	pc, name, err := smart.Dial(ctx, s.engine, snaps, host, true, isNonNodeDialError, func(attemptCtx context.Context, name string) (C.PacketConn, error) {
++		return byName[name].ListenPacketContext(attemptCtx, metadata)
 +	})
 +	if err != nil {
++		s.notifyDialError(ctx, err)
 +		return nil, err
 +	}
-+	s.engine.RecordDialSuccess(p.Name(), host)
++	s.engine.RecordDialSuccess(name, host)
 +	s.onDialSuccess()
 +	pc.AppendToChains(s)
 +	return pc, nil
