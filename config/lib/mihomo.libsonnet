@@ -269,8 +269,6 @@ local NativeCapture = {
 
   lanInterfaces: ['br-lan'],
   mtu: 1500,
-  bypassCnDomains: 'cn-domain',
-  bypassMatchedRules: null,
   rejectForeignUdpPorts: null,
   directUdpDestinations: null,
   sniffPureIp: false,
@@ -282,8 +280,6 @@ local NativeCapture = {
   dnsPort: 1053,
   logLevel: 'warning',
   routeExcludeSets: ['cn-ip'],
-
-  local dnsBypassEnabled = vars.bypassCnDomains != null || vars.bypassMatchedRules == true,
 
   local capturePolicy = configApi.CapturePolicy {
     'firewall4-managed': true,
@@ -297,9 +293,7 @@ local NativeCapture = {
       if vars.directUdpDestinations == null then null
       else [configApi.UDPBypassDestination + d for d in vars.directUdpDestinations],
     'dns-port': vars.dnsPort,
-    'dns-bypass-domain-set': vars.bypassCnDomains,
-    'dns-bypass-rules': vars.bypassMatchedRules,
-    'fake-ip': if !dnsBypassEnabled then '28.0.0.0/8' else null,
+    'dns-bypass-rules': true,
     'bypass-mark': 7894,
     'bypass-gids': [7890],
     'dns-bypass-gids': [453, 7890],
@@ -337,10 +331,9 @@ local NativeCapture = {
       listen: '0.0.0.0:' + vars.dnsPort,
       ipv6: false,
       'direct-nameserver': ['127.0.0.1:53'],
-      'enhanced-mode': if !dnsBypassEnabled then 'fake-ip' else 'redir-host',
-      'fake-ip-range': if !dnsBypassEnabled then '28.0.0.1/8' else null,
+      'enhanced-mode': 'redir-host',
     },
-    sniffer: if !dnsBypassEnabled then configApi.Sniffer { enable: false } else configApi.Sniffer {
+    sniffer: configApi.Sniffer {
       enable: true,
       'sniff-dns-collision': true,
       'force-dns-mapping': false,
@@ -416,7 +409,6 @@ local Config = {
     std.setMember(refName(if std.objectHas(r, 'match') then r.match else r.to), knownTargets)
     for r in vars.routing
   ]) : 'routing references an unknown target group not in Config.groups',
-  assert vars.capture == null || vars.capture.bypassCnDomains == null || std.objectHas(vars.ruleSets, vars.capture.bypassCnDomains) : 'NativeCapture.bypassCnDomains references an unknown rule-set',
   assert vars.capture == null || std.all([std.objectHas(vars.ruleSets, s) for s in vars.capture.routeExcludeSets]) : 'NativeCapture.routeExcludeSets references an unknown rule-set',
 
   local captureRaw = if vars.capture != null then vars.capture.mihomo_ else {},

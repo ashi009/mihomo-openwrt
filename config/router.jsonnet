@@ -2,10 +2,8 @@ local mihomo = import 'config/lib/mihomo.libsonnet';
 
 // Supply provider/rule policy as base. This file contains no subscriptions or keys.
 function(base, lanInterfaces=['br-lan'], stateDir='tailnet', authKeyFile='')
-  local hasCN = std.objectHas(std.get(base, 'rule-providers', {}), 'cn-domain');
   local cp = (mihomo.NativeCapture {
     lanInterfaces: lanInterfaces,
-    bypassCnDomains: if hasCN then 'cn-domain' else null,
   }).mihomo_;
   local tn = (mihomo.Tailnet {
     stateDir: stateDir,

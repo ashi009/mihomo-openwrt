@@ -35,7 +35,6 @@
             7890
          ],
          "bypass-mark": 7894,
-         "dns-bypass-domain-set": "cn-domain",
          "dns-bypass-gids": [
             453,
             7890

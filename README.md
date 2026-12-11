@@ -44,14 +44,13 @@ APK 安装固定的 `tailscale0`、`mihomo0` 防火墙区域和各自的 LAN 转
 直接转发限制到 LAN。卸载删除包拥有的区域。
 
 原生配置使用 `redir-host` 返回真实 IPv4。LAN 流量先应用已有的地址和 UDP 端口例外，
-`cn-ip` 命中即直连。DNS 应答命中 `tun.capture-policy.dns-bypass-domain-set`
-指定的域名规则集（默认 `cn-domain`）时，该 IP 在内核直连，优先于 Mihomo 的策略组。
+`cn-ip` 命中即直连。启用 `tun.capture-policy.dns-bypass-rules` 时，DNS 应答按规则分流，
+直连域名的应答 IP 在内核直连，优先于 Mihomo 的策略组。
 其余应答 IP 的 TCP/UDP 连接按任意目的端口进入 Mihomo，由现有规则选出口。
 
 内核只记录实际应答的 IPv4，按 DNS TTL 到期；CNAME 取整条链的最短 TTL。
 同一 IP 采用最近一次应答的分类。未观察到 DNS、记录过期或重建 TUN 后，
 新连接先按 `ports` 捕获，下一次 DNS 应答会重新分类。
-`router.jsonnet` 对只有 `cn-ip` 的旧配置沿用 fake-IP。
 
 原生模板启用 `sniffer.sniff-dns-collision`。对已接管的 TCP 443，两个不同域名的
 DNS 应答在同一真实 IP 上同时有效时，Mihomo 才读取 TLS ClientHello，用可见的

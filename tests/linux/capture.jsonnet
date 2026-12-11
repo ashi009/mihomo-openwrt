@@ -11,6 +11,8 @@ mihomo.finalize(capture {
   'log-level': 'debug',
   tun+: {
     'capture-policy'+: {
+      'dns-bypass-domain-set': 'cn-domain',
+      'dns-bypass-rules': null,
       'udp-reject-outside-dns-bypass': [8080],
     },
   },
