@@ -19,7 +19,10 @@ jsonnet_to_json(
     src = "capture.jsonnet",
     outs = ["capture.json"],
     visibility = ["//visibility:public"],
-    deps = ["//config/lib:mihomo"],
+    deps = [
+        "//config/lib:mihomo",
+        "//config/lib/api:config",
+    ],
 )
 
 sh_test(

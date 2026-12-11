@@ -29,8 +29,8 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 
 ## 配置与登录
 
-[router.jsonnet](config/router.jsonnet) 基于 [Mihomo Jsonnet 库](config/lib/mihomo.libsonnet)（`NativeCapture` 与 `Tailnet` 原型）
-将已有 Mihomo 配置与透明代理/Tailscale 策略组合。私有 Jsonnet 可以直接导入该库；端口例外、DNS 和路由参数均由它生成。
+[Mihomo Jsonnet 库](config/lib/mihomo.libsonnet) 提供 `Config`、`NativeCapture` 与 `Tailnet` 等声明式原型，
+私有 Jsonnet 可以直接导入该库组合完整配置；端口例外、DNS 和路由参数均由它生成。
 
 默认只指定 LAN 接口 `br-lan`。核心读取系统 hostname，并从该接口的实际 IPv4
 地址推导捕获范围和 Tailscale 广播路由；同一份 YAML 可用于不同路由器。

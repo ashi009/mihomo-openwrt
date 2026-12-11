@@ -1,5 +1,5 @@
-load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library", "jsonnet_to_json")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 jsonnet_library(
     name = "mihomo",
@@ -12,28 +12,34 @@ jsonnet_library(
     ],
 )
 
-TESTS = [
-    "config",
-    "groups",
-    "native_capture",
-    "providers",
-    "tailnet",
-]
-
-[jsonnet_to_json(
-    name = "_%s_test_json" % name,
+jsonnet_to_json(
+    name = "_config_test_json",
     testonly = True,
-    src = "testdata/%s.jsonnet" % name,
-    outs = ["testdata/%s.json" % name],
+    src = "config_test.jsonnet",
+    multiple_outputs = True,
+    outs = [
+        "client.json",
+        "native.json",
+    ],
     deps = [
         ":mihomo",
         "//config/lib/api:proxy",
     ],
-) for name in TESTS]
+)
 
-[diff_test(
-    name = "%s_golden_test" % name,
+sh_test(
+    name = "config_test",
     size = "small",
-    file1 = ":_%s_test_json" % name,
-    file2 = "testdata/%s.json.golden" % name,
-) for name in TESTS]
+    srcs = ["config_test.sh"],
+    args = [
+        "$(location //:mihomo)",
+        "$(location :client.json)",
+        "$(location :native.json)",
+    ],
+    data = [
+        ":client.json",
+        ":native.json",
+        "//:mihomo",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
