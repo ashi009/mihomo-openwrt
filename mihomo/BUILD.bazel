@@ -4,7 +4,7 @@ load("@rules_go//go:def.bzl", "go_binary")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//mihomo:tags.bzl", "NATIVE_TAGS")
-load("//tools/build_defs/apk:defs.bzl", "openwrt_apk")
+load("//tools/build_defs/apk:defs.bzl", "apk_files", "openwrt_apk")
 load("//tools/build_defs/release:defs.bzl", "github_release")
 
 config_setting(
@@ -44,9 +44,18 @@ pkg_files(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
+apk_files(
+    name = "rootfs_files",
+    srcs = glob(["rootfs/**"]),
+    strip_prefix = "rootfs",
+)
+
 openwrt_apk(
     name = "apk",
-    srcs = [":bin"] + glob(["rootfs/**"]),
+    srcs = [
+        ":bin",
+        ":rootfs_files",
+    ],
     arch = select({
         ":arm64": "aarch64_cortex-a53",
         ":mipsle": "mipsel_24kc",
@@ -69,7 +78,6 @@ openwrt_apk(
     license = "GPL-3.0-or-later",
     origin = "mihomo-openwrt",
     pkg_name = "mihomo-native",
-    strip_prefix = "rootfs",
     target_compatible_with = select({
         ":arm64": ["@platforms//os:linux"],
         ":mipsle": ["@platforms//os:linux"],
