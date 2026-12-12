@@ -21,7 +21,7 @@ main() {
   local repo
   repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
   local package=${1:?usage: package_test.sh APK_FILE [INIT_SCRIPT] [DOCKERFILE]}
-  local init_script=${2:-${repo}/mihomo/mihomo.init}
+  local init_script=${2:-${repo}/mihomo/rootfs/etc/init.d/mihomo}
   local dockerfile=${3:-${repo}/mihomo/tests/linux/Dockerfile}
 
   package=$(abs_path "${package}")
@@ -72,6 +72,11 @@ cmp /tmp/service-events /tmp/expected-events
 sha256sum -c /tmp/state.sha256
 apk info --who-owns /usr/bin/mihomo
 test "$(stat -c '%U:%G' /usr/bin/mihomo)" = "root:root"
+test "$(stat -c '%a' /usr/bin/mihomo)" = "755"
+test "$(stat -c '%a' /etc/init.d/mihomo)" = "755"
+test "$(stat -c '%a' /usr/libexec/mihomo-firewall)" = "755"
+test "$(stat -c '%a' /lib/upgrade/keep.d/mihomo)" = "644"
+test "$(stat -c '%a' /usr/share/mihomo/tailnet-firewall.uci)" = "644"
 test -e /sys/class/net/mihomo0/tun_flags
 
 apk del --no-network --repositories-file /dev/null mihomo-native

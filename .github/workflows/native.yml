@@ -46,7 +46,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: openwrt-apks-${{ github.run_id }}-${{ github.run_attempt }}
-          path: bazel-bin/mihomo/mihomo-native-*.apk
+          path: bazel-bin/mihomo/apks/mihomo-native-*.apk
           if-no-files-found: error
       - name: Publish GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

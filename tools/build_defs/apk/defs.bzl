@@ -19,25 +19,57 @@ apk_toolchain = rule(
     },
 )
 
-def _collect_package_files(srcs):
+def _rel_to_pkg(file):
+    owner = file.owner
+    if owner == None:
+        fail("File %s (%s) has no owner" % (file, file.path))
+    prefix = ("../" + owner.workspace_name + "/") if owner.workspace_name else ""
+    if owner.package:
+        prefix += owner.package + "/"
+    if prefix:
+        if not file.short_path.startswith(prefix):
+            fail("Could not determine package-relative path for %s (prefix=%s)" % (file.short_path, prefix))
+        return file.short_path[len(prefix):]
+    return file.short_path
+
+def _collect_package_files(ctx):
     entries = {}
-    for target in srcs:
-        if PackageFilesInfo in target:
-            pfi_list = [target[PackageFilesInfo]]
-        elif PackageFilegroupInfo in target:
-            pfi_list = [pfi for pfi, _ in target[PackageFilegroupInfo].pkg_files]
+    strip_prefix = ctx.attr.strip_prefix.strip("/")
+    for target in ctx.attr.srcs:
+        if PackageFilesInfo in target or PackageFilegroupInfo in target:
+            pfi_list = [target[PackageFilesInfo]] if PackageFilesInfo in target else [
+                pfi
+                for pfi, _ in target[PackageFilegroupInfo].pkg_files
+            ]
+            for pfi in pfi_list:
+                mode = pfi.attributes.get("mode", "")
+                for dest, src in pfi.dest_src_map.items():
+                    norm_dest = "/" + dest.lstrip("/")
+                    if norm_dest in entries:
+                        fail("duplicate destination path in openwrt_apk: %s" % norm_dest)
+                    entries[norm_dest] = (mode, src)
         else:
-            fail("openwrt_apk srcs must provide PackageFilesInfo or PackageFilegroupInfo: %s" % target.label)
-        for pfi in pfi_list:
-            mode = pfi.attributes.get("mode", "0644")
-            for dest, src in pfi.dest_src_map.items():
+            for src in target[DefaultInfo].files.to_list():
+                rel_path = _rel_to_pkg(src)
+                if strip_prefix:
+                    if not rel_path.startswith(strip_prefix + "/"):
+                        fail("Could not strip prefix '%s' from file %s (%s)" % (
+                            ctx.attr.strip_prefix,
+                            rel_path,
+                            src.owner,
+                        ))
+                    dest = rel_path[len(strip_prefix) + 1:]
+                else:
+                    dest = rel_path
                 norm_dest = "/" + dest.lstrip("/")
                 if norm_dest in entries:
                     fail("duplicate destination path in openwrt_apk: %s" % norm_dest)
-                entries[norm_dest] = (mode, src)
+                entries[norm_dest] = ("", src)
     return entries
 
 def _openwrt_apk_impl(ctx):
+    if not ctx.attr.arch:
+        fail("openwrt_apk arch must be non-empty")
     apk_bin = ctx.toolchains["//tools/build_defs/apk:apk_toolchain_type"].apk
     out = ctx.actions.declare_file(ctx.attr.out or ("%s-%s.apk" % (ctx.attr.pkg_name, ctx.attr.arch)))
     args = ctx.actions.args()
@@ -57,7 +89,7 @@ def _openwrt_apk_impl(ctx):
     if ctx.attr.depends:
         args.add("--depends", " ".join(ctx.attr.depends))
 
-    entries = _collect_package_files(ctx.attr.srcs)
+    entries = _collect_package_files(ctx)
     for dest in sorted(entries.keys()):
         mode, src = entries[dest]
         inputs.append(src)
@@ -99,12 +131,10 @@ openwrt_apk = rule(
         "out": attr.string(),
         "pkg_name": attr.string(mandatory = True),
         "srcs": attr.label_list(
+            allow_files = True,
             mandatory = True,
-            providers = [
-                [PackageFilesInfo],
-                [PackageFilegroupInfo],
-            ],
         ),
+        "strip_prefix": attr.string(default = ""),
         "url": attr.string(default = ""),
         "_mkpkg": attr.label(
             cfg = "exec",

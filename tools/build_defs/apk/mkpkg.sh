@@ -78,7 +78,13 @@ main() {
     target="${stage}${dest}"
     mkdir -p "$(dirname "${target}")"
     cp "${src}" "${target}"
-    chmod "${mode}" "${target}"
+    if [[ -n "${mode}" ]]; then
+      chmod "${mode}" "${target}"
+    elif [[ -x "${src}" ]]; then
+      chmod 0755 "${target}"
+    else
+      chmod 0644 "${target}"
+    fi
   done
 
   (cd "${stage}" && find . -type f | sed 's|^\.||' | sort) \

@@ -1,7 +1,7 @@
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_go//go:def.bzl", "go_binary")
-load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_filegroup", "pkg_files")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//mihomo:tags.bzl", "NATIVE_TAGS")
 load("//tools/build_defs/apk:defs.bzl", "openwrt_apk")
@@ -37,63 +37,20 @@ go_binary(
 )
 
 pkg_files(
-    name = "mihomo_bin",
+    name = "bin",
     srcs = [":mihomo"],
     attributes = pkg_attributes(mode = "0755"),
     prefix = "/usr/bin",
-    renames = {":mihomo": "mihomo"},
     target_compatible_with = ["@platforms//os:linux"],
-)
-
-pkg_files(
-    name = "mihomo_libexec_files",
-    srcs = ["mihomo-firewall"],
-    attributes = pkg_attributes(mode = "0755"),
-    prefix = "/usr/libexec",
-)
-
-pkg_files(
-    name = "mihomo_init_files",
-    srcs = ["mihomo.init"],
-    attributes = pkg_attributes(mode = "0755"),
-    prefix = "/etc/init.d",
-    renames = {"mihomo.init": "mihomo"},
-)
-
-pkg_files(
-    name = "mihomo_share_files",
-    srcs = ["tailnet-firewall.uci"],
-    attributes = pkg_attributes(mode = "0644"),
-    prefix = "/usr/share/mihomo",
-)
-
-pkg_files(
-    name = "mihomo_keep_files",
-    srcs = ["mihomo.keep"],
-    attributes = pkg_attributes(mode = "0644"),
-    prefix = "/lib/upgrade/keep.d",
-    renames = {"mihomo.keep": "mihomo"},
-)
-
-pkg_filegroup(
-    name = "mihomo_common_files",
-    srcs = [
-        ":mihomo_init_files",
-        ":mihomo_keep_files",
-        ":mihomo_libexec_files",
-        ":mihomo_share_files",
-    ],
 )
 
 openwrt_apk(
     name = "apk",
-    srcs = [
-        ":mihomo_bin",
-        ":mihomo_common_files",
-    ],
+    srcs = [":bin"] + glob(["rootfs/**"]),
     arch = select({
         ":arm64": "aarch64_cortex-a53",
         ":mipsle": "mipsel_24kc",
+        "//conditions:default": "",
     }),
     depends = [
         "busybox",
@@ -112,13 +69,18 @@ openwrt_apk(
     license = "GPL-3.0-or-later",
     origin = "mihomo-openwrt",
     pkg_name = "mihomo-native",
-    target_compatible_with = ["@platforms//os:linux"],
+    strip_prefix = "rootfs",
+    target_compatible_with = select({
+        ":arm64": ["@platforms//os:linux"],
+        ":mipsle": ["@platforms//os:linux"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     url = "https://github.com/ashi009/mihomo-openwrt",
     visibility = ["//visibility:public"],
 )
 
 platform_transition_filegroup(
-    name = "_mihomo_arm64",
+    name = "_bin_arm64",
     srcs = [":mihomo"],
     target_platform = "//tools/platforms:linux_arm64",
 )
@@ -139,24 +101,24 @@ platform_transition_filegroup(
 )
 
 copy_file(
-    name = "apk_arm64_file",
+    name = "_apk_arm64_out",
     src = ":apk_arm64",
-    out = "mihomo-native-aarch64_cortex-a53.apk",
+    out = "apks/mihomo-native-aarch64_cortex-a53.apk",
     target_compatible_with = ["@platforms//os:linux"],
 )
 
 copy_file(
-    name = "apk_mipsel_file",
+    name = "_apk_mipsel_out",
     src = ":_apk_mipsel",
-    out = "mihomo-native-mipsel_24kc.apk",
+    out = "apks/mihomo-native-mipsel_24kc.apk",
     target_compatible_with = ["@platforms//os:linux"],
 )
 
 filegroup(
     name = "apks",
     srcs = [
-        ":apk_arm64_file",
-        ":apk_mipsel_file",
+        ":_apk_arm64_out",
+        ":_apk_mipsel_out",
     ],
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
@@ -171,8 +133,8 @@ github_release(
 sh_test(
     name = "no_gvisor_test",
     srcs = ["check_deps.sh"],
-    args = ["$(location :_mihomo_arm64)"],
-    data = [":_mihomo_arm64"],
+    args = ["$(location :_bin_arm64)"],
+    data = [":_bin_arm64"],
 )
 
 sh_test(
@@ -181,12 +143,12 @@ sh_test(
     srcs = ["package_test.sh"],
     args = [
         "$(location :apk_arm64)",
-        "$(location mihomo.init)",
+        "$(location rootfs/etc/init.d/mihomo)",
         "$(location //mihomo/tests/linux:Dockerfile)",
     ],
     data = [
         ":apk_arm64",
-        "mihomo.init",
+        "rootfs/etc/init.d/mihomo",
         "//mihomo/tests/linux:Dockerfile",
     ],
     tags = ["local"],
