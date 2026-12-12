@@ -1,6 +1,12 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
 load("//mihomo:tags.bzl", "MIHOMO_TAGS")
 
+alias(
+    name = "get-tailnet-authkey",
+    actual = "@com_tailscale//cmd/get-authkey:get-authkey",
+    visibility = ["//visibility:public"],
+)
+
 go_library(
     name = "tailnet",
     srcs = [
