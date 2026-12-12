@@ -40,34 +40,16 @@ jobs:
             @com_github_metacubex_mihomo//dns:dns_test \
             @com_github_metacubex_mihomo//tunnel:tunnel_test \
             @com_tailscale//net/dnscache:dnscache_test && \
-          bazel build --config=release \
-            //openwrt:mihomo_apk_arm64 \
-            //openwrt:mihomo_apk_mipsel
+          bazel build --config=release //mihomo:apks
       - name: Upload PR APK artifacts
         if: github.event_name != 'push'
         uses: actions/upload-artifact@v4
         with:
           name: openwrt-apks-${{ github.run_id }}-${{ github.run_attempt }}
-          path: bazel-bin/openwrt/mihomo-native-*.apk
+          path: bazel-bin/mihomo/apks/mihomo-native-*.apk
           if-no-files-found: error
       - name: Publish GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          epoch=$(git show -s --format=%ct HEAD)
-          short=$(git rev-parse --short=12 HEAD)
-          tag="v0.${epoch}-${short}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" --clobber \
-              bazel-bin/openwrt/mihomo-native-aarch64_cortex-a53.apk \
-              bazel-bin/openwrt/mihomo-native-mipsel_24kc.apk
-          else
-            gh release create "$tag" \
-              --target "$GITHUB_SHA" \
-              --title "$tag" \
-              --latest \
-              --generate-notes \
-              bazel-bin/openwrt/mihomo-native-aarch64_cortex-a53.apk \
-              bazel-bin/openwrt/mihomo-native-mipsel_24kc.apk
-          fi
+        run: bazel run --config=release //mihomo:release

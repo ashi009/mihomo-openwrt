@@ -1,8 +1,0 @@
-platform(
-    name = "linux_mipsle_softfloat",
-    constraint_values = [
-        "@rules_go//go/constraints/mips:softfloat",
-    ],
-    parents = ["@rules_go//go/toolchain:linux_mipsle"],
-    visibility = ["//visibility:public"],
-)

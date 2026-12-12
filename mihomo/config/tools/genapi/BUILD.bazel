@@ -1,0 +1,12 @@
+load("@rules_go//go:def.bzl", "go_binary")
+
+exports_files(
+    ["update.sh"],
+    visibility = ["//mihomo/config:__subpackages__"],
+)
+
+go_binary(
+    name = "genapi",
+    srcs = ["main.go"],
+    visibility = ["//mihomo/config:__subpackages__"],
+)

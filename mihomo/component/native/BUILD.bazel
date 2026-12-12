@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "native",
+    srcs = [
+        "cleanup_tailnet_linux.go",
+        "service_linux.go",
+    ],
+    importpath = "github.com/metacubex/mihomo/component/native",
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_metacubex_mihomo//listener/config",
+        "@com_github_metacubex_mihomo//log",
+        "@com_github_metacubex_nftables//:nftables",
+        "@com_github_metacubex_sing_tun//:sing-tun",
+        "@com_github_sagernet_netlink//:netlink",
+        "@com_tailscale//wgengine/router",
+        "@com_tailscale//wgengine/router/osrouter",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_sys//unix",
+    ],
+)
