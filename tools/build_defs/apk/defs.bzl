@@ -1,4 +1,6 @@
-"""Hermetic OpenWrt APK v3 packaging rule using an apk toolchain and pkg_tar."""
+"""Hermetic OpenWrt APK v3 packaging macro and rule using pkg_tar."""
+
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 
 def _apk_toolchain_impl(ctx):
     return [platform_common.ToolchainInfo(
@@ -57,7 +59,7 @@ def _openwrt_apk_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]))]
 
-openwrt_apk = rule(
+_openwrt_apk = rule(
     implementation = _openwrt_apk_impl,
     attrs = {
         "arch": attr.string(mandatory = True),
@@ -92,3 +94,29 @@ openwrt_apk = rule(
     },
     toolchains = ["//tools/build_defs/apk:apk_toolchain_type"],
 )
+
+def openwrt_apk(
+        name,
+        srcs = [],
+        deps = [],
+        tags = None,
+        target_compatible_with = None,
+        **kwargs):
+    """Packages files and tar layers into a hermetic OpenWrt APK v3 archive."""
+    data_name = "_%s_data" % name
+    pkg_tar(
+        name = data_name,
+        srcs = srcs,
+        mode = "",
+        tags = tags,
+        target_compatible_with = target_compatible_with,
+        visibility = ["//visibility:private"],
+        deps = deps,
+    )
+    _openwrt_apk(
+        name = name,
+        data = ":%s" % data_name,
+        tags = tags,
+        target_compatible_with = target_compatible_with,
+        **kwargs
+    )

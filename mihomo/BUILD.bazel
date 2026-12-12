@@ -52,21 +52,14 @@ pkg_tar(
     strip_prefix = "rootfs",
 )
 
-pkg_tar(
-    name = "data",
-    srcs = [":bin"],
-    target_compatible_with = ["@platforms//os:linux"],
-    deps = [":rootfs_files"],
-)
-
 openwrt_apk(
     name = "apk",
+    srcs = [":bin"],
     arch = select({
         ":arm64": "aarch64_cortex-a53",
         ":mipsle": "mipsel_24kc",
         "//conditions:default": "",
     }),
-    data = ":data",
     depends = [
         "busybox",
         "uci",
@@ -91,6 +84,7 @@ openwrt_apk(
     }),
     url = "https://github.com/ashi009/mihomo-openwrt",
     visibility = ["//visibility:public"],
+    deps = [":rootfs_files"],
 )
 
 platform_transition_filegroup(
