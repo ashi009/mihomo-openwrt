@@ -39,7 +39,7 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 
 ```sh
 (umask 077 && TS_API_CLIENT_ID=YOUR_CLIENT_ID TS_API_CLIENT_SECRET="$(cat /private/path/oauth.secret)" \
-  bazel run //mihomo/component/tailnet:get_authkey -- -tags=tag:router > secrets/tailnet.key)
+  bazel run //mihomo/component/tailnet:get-tailnet-authkey -- -tags=tag:router > secrets/tailnet.key)
 ```
 
 上述命令通过 `umask 077` 仅写出 `0600` 权限的密钥文件。将该文件单独传到路由器 `/etc/mihomo/secrets/tailnet.key`（目录 `0700`、文件 `0600`）并在 Jsonnet 中通过 `authKeyFile='secrets/tailnet.key'` 引用；首次登录并持久化状态后，先清空 Jsonnet 的 `authKeyFile` 并重新生成配置，再删除路由器上的临时 key 文件。
