@@ -98,11 +98,10 @@ _openwrt_apk = rule(
 def openwrt_apk(
         name,
         srcs = [],
-        deps = [],
         tags = None,
         target_compatible_with = None,
         **kwargs):
-    """Packages files and tar layers into a hermetic OpenWrt APK v3 archive."""
+    """Packages files into a hermetic OpenWrt APK v3 archive."""
     data_name = "_%s_data" % name
     pkg_tar(
         name = data_name,
@@ -111,7 +110,6 @@ def openwrt_apk(
         tags = tags,
         target_compatible_with = target_compatible_with,
         visibility = ["//visibility:private"],
-        deps = deps,
     )
     _openwrt_apk(
         name = name,

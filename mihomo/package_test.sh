@@ -75,8 +75,6 @@ test "$(stat -c '%U:%G' /usr/bin/mihomo)" = "root:root"
 test "$(stat -c '%a' /usr/bin/mihomo)" = "755"
 test "$(stat -c '%a' /etc/init.d/mihomo)" = "755"
 test "$(stat -c '%a' /usr/libexec/mihomo-firewall)" = "755"
-test "$(stat -c '%a' /lib/upgrade/keep.d/mihomo)" = "644"
-test "$(stat -c '%a' /usr/share/mihomo/tailnet-firewall.uci)" = "644"
 test -e /sys/class/net/mihomo0/tun_flags
 
 apk del --no-network --repositories-file /dev/null mihomo-native
