@@ -35,17 +35,14 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 - **生成式 Schema 层（[config/lib/api/](config/lib/api/)）**：由工具从上游 `mihomo`、`sing-tun` 与 `native/component/tailnet` Go AST 直接生成，受 `*_schema_test` 新鲜度校验约束（变更 Go 配置字段后运行 `bazel run //config/lib/api:update`）。
 - **声明式原型库（[config/lib/mihomo.libsonnet](config/lib/mihomo.libsonnet)）**：提供 `Config`、`NativeCapture`、`Tailnet`、`SmartGroup`、`UrlTestGroup`、`FallbackGroup`、`Subscription` 与 `manifestYaml` 等高层构造，私有配置导入后即可渲染并通过真实 `mihomo -t` 验证。
 
-新路由器可在本机用 OAuth 换取一次性、非临时节点的 auth key。OAuth 客户端需具备 `auth_keys` 权限及对应 tags（参见 [Tailscale OAuth 文档](https://tailscale.com/docs/features/oauth-clients)）；OAuth secret 只留在部署机，文件路径相对于生成的 `provision.json` 或使用绝对路径：
+新路由器可在本机用版本锁定的官方 `get-authkey`（需联网与 Go/Bazel）直接通过 OAuth 换取一次性、非临时节点的 auth key。OAuth 客户端需具备 `auth_keys` 权限及对应 tags（参见 [Tailscale OAuth 文档](https://tailscale.com/docs/features/oauth-clients)）；凭据仅留在部署机环境变量中：
 
 ```sh
-jsonnet config/provision.jsonnet \
-  --tla-str clientId=YOUR_CLIENT_ID \
-  --tla-str clientSecretFile=/private/path/oauth.secret \
-  --tla-code 'tags=["tag:router"]' > provision.json
-python3 scripts/provision-tailnet.py provision.json secrets/tailnet.key
+(umask 077 && TS_API_CLIENT_ID=YOUR_CLIENT_ID TS_API_CLIENT_SECRET="$(cat /private/path/oauth.secret)" \
+  bazel run //mihomo/component/tailnet:get_authkey -- -tags=tag:router > secrets/tailnet.key)
 ```
 
-[scripts/provision-tailnet.py](scripts/provision-tailnet.py) 在本机运行版本锁定的官方 `get-authkey`（需 Go 与联网），仅写出 `0600` 权限的密钥文件，不覆盖已有文件也不打印密钥。将该文件单独传到路由器 `/etc/mihomo/secrets/tailnet.key`（目录 `0700`、文件 `0600`）并在 Jsonnet 中通过 `authKeyFile='secrets/tailnet.key'` 引用；首次登录并持久化状态后，先清空 Jsonnet 的 `authKeyFile` 并重新生成配置，再删除路由器上的临时 key 文件。
+上述命令通过 `umask 077` 仅写出 `0600` 权限的密钥文件。将该文件单独传到路由器 `/etc/mihomo/secrets/tailnet.key`（目录 `0700`、文件 `0600`）并在 Jsonnet 中通过 `authKeyFile='secrets/tailnet.key'` 引用；首次登录并持久化状态后，先清空 Jsonnet 的 `authKeyFile` 并重新生成配置，再删除路由器上的临时 key 文件。
 
 ## 仓库结构与开发
 
