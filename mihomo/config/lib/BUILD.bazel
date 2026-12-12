@@ -12,17 +12,26 @@ jsonnet_library(
     ],
 )
 
+jsonnet_library(
+    name = "profile",
+    srcs = ["profile.libsonnet"],
+    visibility = ["//visibility:public"],
+    deps = [":mihomo"],
+)
+
 jsonnet_to_json(
     name = "_config_test_json",
     testonly = True,
     src = "config_test.jsonnet",
     multiple_outputs = True,
     outs = [
+        "minimal.json",
         "client.json",
         "native.json",
     ],
     deps = [
         ":mihomo",
+        ":profile",
         "//mihomo/config/lib/api:proxy",
     ],
 )
@@ -33,11 +42,13 @@ sh_test(
     srcs = ["config_test.sh"],
     args = [
         "$(location //mihomo)",
+        "$(location :minimal.json)",
         "$(location :client.json)",
         "$(location :native.json)",
     ],
     data = [
         ":client.json",
+        ":minimal.json",
         ":native.json",
         "//mihomo",
     ],
