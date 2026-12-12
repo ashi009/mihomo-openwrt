@@ -1,0 +1,4 @@
+exports_files(
+    ["publish.sh.tpl"],
+    visibility = ["//visibility:public"],
+)

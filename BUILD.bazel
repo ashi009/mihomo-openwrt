@@ -1,6 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
-load("@rules_go//go:def.bzl", "TOOLS_NOGO", "go_binary", "go_cross_binary", "nogo")
-load(":tags.bzl", "NATIVE_TAGS")
+load("@rules_go//go:def.bzl", "TOOLS_NOGO", "nogo")
 
 # gazelle:prefix github.com/ashi009/mihomo-openwrt
 # gazelle:exclude generated
@@ -17,64 +16,5 @@ gazelle(name = "gazelle")
 nogo(
     name = "nogo",
     deps = TOOLS_NOGO,
-    visibility = ["//visibility:public"],
-)
-
-MIHOMO_X_DEFS = {
-    "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",
-}
-
-TAILSCALE_X_DEFS = {
-    "tailscale.com/version.shortStamp": "{STABLE_TAILSCALE_SHORT}",
-    "tailscale.com/version.longStamp": "{STABLE_TAILSCALE_LONG}",
-    "tailscale.com/version.extraGitCommitStamp": "{STABLE_TAILSCALE_EXTRA_COMMIT}",
-}
-
-go_binary(
-    name = "mihomo",
-    embed = ["@com_github_metacubex_mihomo//:mihomo_lib"],
-    gc_linkopts = [
-        "-s",
-        "-w",
-    ],
-    gotags = NATIVE_TAGS,
-    pure = "on",
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//visibility:public"],
-    x_defs = MIHOMO_X_DEFS | TAILSCALE_X_DEFS,
-)
-
-go_cross_binary(
-    name = "mihomo_linux_arm64",
-    platform = "@rules_go//go/toolchain:linux_arm64",
-    target = ":mihomo",
-    visibility = ["//visibility:public"],
-)
-
-go_binary(
-    name = "mihomo_notailnet",
-    embed = ["@com_github_metacubex_mihomo//:mihomo_lib"],
-    gc_linkopts = [
-        "-s",
-        "-w",
-    ],
-    gotags = NATIVE_TAGS + ["no_tailnet"],
-    pure = "on",
-    target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//visibility:public"],
-    x_defs = MIHOMO_X_DEFS,
-)
-
-go_cross_binary(
-    name = "mihomo_linux_mipsle",
-    platform = "//platforms:linux_mipsle_softfloat",
-    target = ":mihomo",
-    visibility = ["//visibility:public"],
-)
-
-go_cross_binary(
-    name = "mihomo_linux_mipsle_notailnet",
-    platform = "//platforms:linux_mipsle_softfloat",
-    target = ":mihomo_notailnet",
     visibility = ["//visibility:public"],
 )

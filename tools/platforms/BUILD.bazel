@@ -1,0 +1,14 @@
+platform(
+    name = "linux_arm64",
+    parents = ["@rules_go//go/toolchain:linux_arm64"],
+    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_mipsel",
+    constraint_values = [
+        "@rules_go//go/constraints/mips:softfloat",
+    ],
+    parents = ["@rules_go//go/toolchain:linux_mipsle"],
+    visibility = ["//visibility:public"],
+)

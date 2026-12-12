@@ -1,0 +1,194 @@
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
+load("@rules_go//go:def.bzl", "go_binary")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_filegroup", "pkg_files")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//mihomo:tags.bzl", "NATIVE_TAGS")
+load("//tools/build_defs/apk:defs.bzl", "openwrt_apk")
+load("//tools/build_defs/release:defs.bzl", "github_release")
+
+config_setting(
+    name = "arm64",
+    constraint_values = ["@platforms//cpu:aarch64"],
+)
+
+config_setting(
+    name = "mipsle",
+    constraint_values = ["@rules_go//go/toolchain:mipsle"],
+)
+
+go_binary(
+    name = "mihomo",
+    embed = ["@com_github_metacubex_mihomo//:mihomo_lib"],
+    gc_linkopts = [
+        "-s",
+        "-w",
+    ],
+    gotags = NATIVE_TAGS,
+    pure = "on",
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    x_defs = {
+        "github.com/metacubex/mihomo/constant.Version": "{STABLE_MIHOMO_VERSION}",
+        "tailscale.com/version.shortStamp": "{STABLE_TAILSCALE_SHORT}",
+        "tailscale.com/version.longStamp": "{STABLE_TAILSCALE_LONG}",
+        "tailscale.com/version.extraGitCommitStamp": "{STABLE_TAILSCALE_EXTRA_COMMIT}",
+    },
+)
+
+pkg_files(
+    name = "mihomo_bin",
+    srcs = [":mihomo"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/usr/bin",
+    renames = {":mihomo": "mihomo"},
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+pkg_files(
+    name = "mihomo_libexec_files",
+    srcs = ["mihomo-firewall"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/usr/libexec",
+)
+
+pkg_files(
+    name = "mihomo_init_files",
+    srcs = ["mihomo.init"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/etc/init.d",
+    renames = {"mihomo.init": "mihomo"},
+)
+
+pkg_files(
+    name = "mihomo_share_files",
+    srcs = ["tailnet-firewall.uci"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "/usr/share/mihomo",
+)
+
+pkg_files(
+    name = "mihomo_keep_files",
+    srcs = ["mihomo.keep"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "/lib/upgrade/keep.d",
+    renames = {"mihomo.keep": "mihomo"},
+)
+
+pkg_filegroup(
+    name = "mihomo_common_files",
+    srcs = [
+        ":mihomo_init_files",
+        ":mihomo_keep_files",
+        ":mihomo_libexec_files",
+        ":mihomo_share_files",
+    ],
+)
+
+openwrt_apk(
+    name = "apk",
+    srcs = [
+        ":mihomo_bin",
+        ":mihomo_common_files",
+    ],
+    arch = select({
+        ":arm64": "aarch64_cortex-a53",
+        ":mipsle": "mipsel_24kc",
+    }),
+    depends = [
+        "busybox",
+        "uci",
+        "procd",
+        "kmod-tun",
+        "nftables",
+        "firewall4",
+        "ip-full",
+        "ca-bundle",
+        "!mihomo",
+        "!tailscale",
+    ],
+    description = "Mihomo with native Tailscale subnet routing and scoped interception",
+    hooks = "apk-hooks.sh",
+    license = "GPL-3.0-or-later",
+    origin = "mihomo-openwrt",
+    pkg_name = "mihomo-native",
+    target_compatible_with = ["@platforms//os:linux"],
+    url = "https://github.com/ashi009/mihomo-openwrt",
+    visibility = ["//visibility:public"],
+)
+
+platform_transition_filegroup(
+    name = "_mihomo_arm64",
+    srcs = [":mihomo"],
+    target_platform = "//tools/platforms:linux_arm64",
+)
+
+platform_transition_filegroup(
+    name = "apk_arm64",
+    srcs = [":apk"],
+    target_compatible_with = ["@platforms//os:linux"],
+    target_platform = "//tools/platforms:linux_arm64",
+    visibility = ["//mihomo/tests/linux:__pkg__"],
+)
+
+platform_transition_filegroup(
+    name = "_apk_mipsel",
+    srcs = [":apk"],
+    target_compatible_with = ["@platforms//os:linux"],
+    target_platform = "//tools/platforms:linux_mipsel",
+)
+
+copy_file(
+    name = "apk_arm64_file",
+    src = ":apk_arm64",
+    out = "mihomo-native-aarch64_cortex-a53.apk",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+copy_file(
+    name = "apk_mipsel_file",
+    src = ":_apk_mipsel",
+    out = "mihomo-native-mipsel_24kc.apk",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+filegroup(
+    name = "apks",
+    srcs = [
+        ":apk_arm64_file",
+        ":apk_mipsel_file",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)
+
+github_release(
+    name = "release",
+    assets = [":apks"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+sh_test(
+    name = "no_gvisor_test",
+    srcs = ["check_deps.sh"],
+    args = ["$(location :_mihomo_arm64)"],
+    data = [":_mihomo_arm64"],
+)
+
+sh_test(
+    name = "apk_lifecycle_test",
+    size = "large",
+    srcs = ["package_test.sh"],
+    args = [
+        "$(location :apk_arm64)",
+        "$(location mihomo.init)",
+        "$(location //mihomo/tests/linux:Dockerfile)",
+    ],
+    data = [
+        ":apk_arm64",
+        "mihomo.init",
+        "//mihomo/tests/linux:Dockerfile",
+    ],
+    tags = ["local"],
+    target_compatible_with = ["@platforms//os:linux"],
+)

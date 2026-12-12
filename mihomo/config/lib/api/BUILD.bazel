@@ -1,0 +1,53 @@
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//mihomo/config/tools/genapi:genapi.bzl", "genapi_schema")
+
+SCHEMAS = {
+    "config": [
+        "@com_github_metacubex_mihomo//config",
+        "@com_github_metacubex_sing_tun//:sing-tun",
+        "//mihomo/component/tailnet",
+    ],
+    "proxy": [
+        "@com_github_metacubex_mihomo//adapter/outbound",
+        "@com_github_metacubex_mihomo//adapter/outboundgroup",
+        "@com_github_metacubex_mihomo//adapter/provider",
+    ],
+    "rule": [
+        "@com_github_metacubex_mihomo//rules/provider",
+    ],
+}
+
+[genapi_schema(
+    name = "_%s_gen" % name,
+    go_libs = libs,
+    out = "%s.generated.libsonnet" % name,
+    spec = "%s_spec.json" % name,
+) for name, libs in SCHEMAS.items()]
+
+[jsonnet_library(
+    name = name,
+    srcs = ["%s.libsonnet" % name],
+    visibility = ["//visibility:public"],
+) for name in SCHEMAS]
+
+[diff_test(
+    name = "%s_schema_test" % name,
+    file1 = ":_%s_gen" % name,
+    file2 = "%s.libsonnet" % name,
+) for name in SCHEMAS]
+
+sh_binary(
+    name = "update",
+    srcs = ["//mihomo/config/tools/genapi:update.sh"],
+    args = [
+        arg
+        for name in SCHEMAS
+        for arg in [
+            "$(location :_%s_gen)" % name,
+            "mihomo/config/lib/api/%s.libsonnet" % name,
+        ]
+    ],
+    data = [":_%s_gen" % name for name in SCHEMAS],
+)
