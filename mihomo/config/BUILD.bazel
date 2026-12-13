@@ -1,0 +1,35 @@
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_to_json")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+jsonnet_to_json(
+    name = "example",
+    src = "example.jsonnet",
+    extra_args = ["-S"],
+    multiple_outputs = True,
+    outs = [
+        "flclash.yaml",
+        "native.yaml",
+    ],
+    deps = [
+        "//mihomo/config/lib:mihomo",
+        "//mihomo/config/lib/api:proxy",
+        "//mihomo/config/template:profile",
+    ],
+)
+
+sh_test(
+    name = "config_test",
+    size = "small",
+    srcs = ["config_test.sh"],
+    args = [
+        "$(location //mihomo)",
+        "$(location :flclash.yaml)",
+        "$(location :native.yaml)",
+    ],
+    data = [
+        ":flclash.yaml",
+        ":native.yaml",
+        "//mihomo",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)

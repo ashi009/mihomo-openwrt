@@ -274,7 +274,7 @@ local NativeCapture = {
   capturePorts: [22, 80, 443, 8080, 8443],
   dnsPort: 1053,
   logLevel: 'warning',
-  routeExcludeSets: ['cn-ip'],
+  routeExcludeSets: [],
 
   local capturePolicy = configApi.CapturePolicy {
     'firewall4-managed': true,
@@ -314,7 +314,7 @@ local NativeCapture = {
       'include-interface': vars.lanInterfaces,
       'inet6-address': [],
       'dns-hijack': [],
-      'route-exclude-address-set': vars.routeExcludeSets,
+      'route-exclude-address-set': if std.length(vars.routeExcludeSets) > 0 then vars.routeExcludeSets else null,
       'route-exclude-address': [
         '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
         '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
@@ -357,6 +357,7 @@ local Config = {
   apiAddress: ':9090',
   localProxyPort: null,
   domesticNameservers: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'],
+  domesticRuleSets: [],
   remoteNameservers: null,
   bootstrapNameservers: ['tls://223.5.5.5', 'tls://223.6.6.6'],
   lanNameservers: null,
@@ -388,7 +389,7 @@ local Config = {
   assert std.all([
     std.setMember(p.name, providerNames)
     for g in vars.groups
-    for p in std.get(g, 'providers', []) + std.get(g, 'lowPriorityProviders', [])
+    for p in std.get(g, 'providers', [])
   ]) : 'group references an unknown provider not in Config.providers',
   assert std.all([
     std.setMember(refName(p.proxy), knownTargets)
@@ -404,6 +405,10 @@ local Config = {
     std.setMember(refName(if std.objectHas(r, 'match') then r.match else r.to), knownTargets)
     for r in vars.routing
   ]) : 'routing references an unknown target group not in Config.groups',
+  assert std.all([
+    std.objectHas(vars.ruleSets, s)
+    for s in vars.domesticRuleSets
+  ]) : 'Config.domesticRuleSets references an unknown rule-set',
   assert vars.capture == null || std.all([std.objectHas(vars.ruleSets, s) for s in vars.capture.routeExcludeSets]) : 'NativeCapture.routeExcludeSets references an unknown rule-set',
 
   local captureRaw = if vars.capture != null then vars.capture.mihomo_ else {},
@@ -417,7 +422,10 @@ local Config = {
 
   local basePolicy =
     { '+.ts.net': vars.tsNetResolver } +
-    (if vars.remoteNameservers != null then { 'rule-set:cn-domain': vars.domesticNameservers } else {}) +
+    (if vars.remoteNameservers != null then {
+       ['rule-set:' + s]: vars.domesticNameservers
+       for s in vars.domesticRuleSets
+     } else {}) +
     (if vars.lanNameservers != null then { '+.lan': vars.lanNameservers } else {}),
 
   local baseDns = {
