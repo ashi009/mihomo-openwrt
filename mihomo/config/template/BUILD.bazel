@@ -1,0 +1,42 @@
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library", "jsonnet_to_json")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+jsonnet_library(
+    name = "profile",
+    srcs = ["profile.libsonnet"],
+    visibility = ["//visibility:public"],
+    deps = ["//mihomo/config/lib:mihomo"],
+)
+
+jsonnet_to_json(
+    name = "_profile_test_json",
+    testonly = True,
+    src = "profile_test.jsonnet",
+    multiple_outputs = True,
+    outs = [
+        "client.json",
+        "native.json",
+    ],
+    deps = [
+        ":profile",
+        "//mihomo/config/lib:mihomo",
+        "//mihomo/config/lib/api:proxy",
+    ],
+)
+
+sh_test(
+    name = "profile_test",
+    size = "small",
+    srcs = ["//mihomo/config/lib:config_test.sh"],
+    args = [
+        "$(location //mihomo)",
+        "$(location :client.json)",
+        "$(location :native.json)",
+    ],
+    data = [
+        ":client.json",
+        ":native.json",
+        "//mihomo",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)

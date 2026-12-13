@@ -1,6 +1,11 @@
 load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library", "jsonnet_to_json")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
+exports_files(
+    ["config_test.sh"],
+    visibility = ["//mihomo/config/template:__pkg__"],
+)
+
 jsonnet_library(
     name = "mihomo",
     srcs = ["mihomo.libsonnet"],
@@ -10,13 +15,6 @@ jsonnet_library(
         "//mihomo/config/lib/api:proxy",
         "//mihomo/config/lib/api:rule",
     ],
-)
-
-jsonnet_library(
-    name = "profile",
-    srcs = ["profile.libsonnet"],
-    visibility = ["//visibility:public"],
-    deps = [":mihomo"],
 )
 
 jsonnet_to_json(
@@ -31,7 +29,6 @@ jsonnet_to_json(
     ],
     deps = [
         ":mihomo",
-        ":profile",
         "//mihomo/config/lib/api:proxy",
     ],
 )

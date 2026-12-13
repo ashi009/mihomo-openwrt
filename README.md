@@ -5,7 +5,7 @@
 ## 架构与核心特性
 
 - **持久 TUN 与隔离捕获（`sing-tun` + fw4）**：APK 创建持久的 `mihomo0` 接口并配置固定 `mihomo0` / `tailscale0` 防火墙区域（含 masquerade 与 MSS 调整）；捕获与 DNS 重定向仅作用于 LAN 入站（默认 `br-lan`）。服务停止或升级重启期间转发防护与既有规则仍在，DNS 记录按 TTL 自然过期；卸载包时清理包拥有的区域与 TUN。
-- **规则驱动内核 DNS 分流（`dns-bypass-rules` + Capture-Wins）**：原生配置启用 `redir-host` 返回真实 IPv4，LAN 流量先匹配静态地址/UDP 端口例外与可选的 `route-exclude-address-set`（骨架配置 [profile.libsonnet](mihomo/config/lib/profile.libsonnet) 默认挂载 `cn-ip`），命中直连域名的应答按 CNAME 链最短 TTL 写入 `@dns4_direct`（否则写入 `@dns4_capture`）实现内核直连绕过。共用 IP 遵循 **Capture-Wins** 语义（同一 IP 只要同时服务代理域名就保持捕获），并在动态切换 `Selector` 策略组时即时清空 Resolver 缓存与 `@dns4_direct`。
+- **规则驱动内核 DNS 分流（`dns-bypass-rules` + Capture-Wins）**：原生配置启用 `redir-host` 返回真实 IPv4，LAN 流量先匹配静态地址/UDP 端口例外与可选的 `route-exclude-address-set`（模板 [profile.libsonnet](mihomo/config/template/profile.libsonnet) 默认挂载 `cn-ip`），命中直连域名的应答按 CNAME 链最短 TTL 写入 `@dns4_direct`（否则写入 `@dns4_capture`）实现内核直连绕过。共用 IP 遵循 **Capture-Wins** 语义（同一 IP 只要同时服务代理域名就保持捕获），并在动态切换 `Selector` 策略组时即时清空 Resolver 缓存与 `@dns4_direct`。
 - **DNS 碰撞按需嗅探（`sniffer.sniff-dns-collision`）**：在 `force-dns-mapping: false` 下维护 4096 项反向缓存；仅当多个有效域名在 TTL 内共用同一真实 IP 时，才对配置的 TLS 端口（如 `443`、`8443`）读取 ClientHello SNI 并重写目标域名，零多余探测开销。
 - **原生可靠性加权 `Smart` 组（[mihomo/component/smart/](mihomo/component/smart/)）**：
   - 双时间窗口（30m / 8h 半衰期）Beta 可靠性 + EWMA RTT/抖动评分，配合迟滞阈值防抖动与正则节点倍率权重（`cost-regex` / `cost-power`）。
@@ -34,11 +34,11 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 
 - **生成式 Schema 层（[mihomo/config/lib/api/](mihomo/config/lib/api/)）**：由工具从上游 `mihomo`、`sing-tun` 与 `mihomo/component/tailnet` Go AST 直接生成，受 `*_schema_test` 新鲜度校验约束（变更 Go 配置字段后运行 `bazel run //mihomo/config/lib/api:update`）。
 - **声明式原型库（[mihomo/config/lib/mihomo.libsonnet](mihomo/config/lib/mihomo.libsonnet)）**：提供 `Config`、`NativeCapture`、`Tailnet`、`SmartGroup`、`UrlTestGroup`、`FallbackGroup`、`Subscription` 与 `manifestYaml` 等底层原型（不硬编码具体 rule-set），可在独立仓库中通过 `bazel build` 渲染并经真实 `mihomo -t` 校验。
-- **Opinionated 配置骨架（[mihomo/config/lib/profile.libsonnet](mihomo/config/lib/profile.libsonnet)）**：内置常见分流规则集、地区与服务策略组及 `Profile` / `FlClash` / `Native` 原型；私有仓库只需提供订阅与自建节点并用 Bazel 渲染（例如 `jsonnet_to_json`）：
+- **通用配置模板（[mihomo/config/template/profile.libsonnet](mihomo/config/template/profile.libsonnet)）**：提供实例化后的默认分流规则集、地区与服务策略组及 `Profile` / `FlClash` / `Native` 模板；私有仓库只需提供订阅与自建节点并用 Bazel 渲染（例如 `jsonnet_to_json`）：
 
 ```jsonnet
 local mihomo = import 'mihomo/config/lib/mihomo.libsonnet';
-local profile = import 'mihomo/config/lib/profile.libsonnet';
+local profile = import 'mihomo/config/template/profile.libsonnet';
 
 {
   'config.yaml': mihomo.manifestYaml(profile.Native {
@@ -62,7 +62,7 @@ local profile = import 'mihomo/config/lib/profile.libsonnet';
 mihomo/
 ├── BUILD.bazel      统一二进制、APK、多架构输出与发版入口
 ├── component/       一等核心模块（native 生命周期、Smart 策略组、Tailnet 后端）
-├── config/          Jsonnet Schema 生成器、api/*.libsonnet、mihomo.libsonnet 与 profile.libsonnet
+├── config/          Jsonnet Schema 生成器、api/*.libsonnet、lib/mihomo.libsonnet 与 template/profile.libsonnet
 ├── rootfs/          procd init、fw4 防火墙规则与升级保留文件树
 └── tests/           特征裁剪与 Linux Docker 端到端集成测试
 patches/             按上游仓库分目录管理的 git format-patch 补丁序列
