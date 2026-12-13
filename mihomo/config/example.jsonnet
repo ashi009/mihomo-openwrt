@@ -32,8 +32,19 @@ local Private = {
 local FlClash = profile.FlClash + Private;
 
 local Native = profile.Native + Private {
-  // captureConfig+:: { directUdpDestinations: [{ prefix: '198.51.100.0/24', port: 3478 }] },
-  // tailnetConfig+:: { authKeyFile: 'secrets/tailnet.key' },
+  // Static LAN CIDR avoids probing br-lan when `mihomo -t` runs in CI/dev
+  // sandboxes. On an OpenWrt router, drop lanInterfaces/sources/hostname/
+  // advertiseRoutes below so profile.Native auto-detects br-lan and hostname.
+  lanInterfaces:: [],
+  captureConfig+:: {
+    sources: ['192.168.1.0/24'],
+    directUdpDestinations: [{ prefix: '198.51.100.0/24', port: 3478 }],
+  },
+  tailnetConfig+:: {
+    hostname: 'openwrt-router',
+    advertiseRoutes: ['192.168.1.0/24'],
+    // authKeyFile: 'secrets/tailnet.key',
+  },
 };
 
 {

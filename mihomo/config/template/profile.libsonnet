@@ -25,6 +25,7 @@ local Profile = {
   tailnetConfig:: null,
   aiExtraProviders:: [],
   aiUnlockFilter:: '(?i)美国ai解锁',
+  emergencyFilter:: '(?i)🆘|应急|emergency',
   extraFakeIpBypassDomains:: [],
   extraDirectRules:: [],
 
@@ -33,15 +34,13 @@ local Profile = {
     else mihomo.UrlTestGroup,
 
   local emergencyPrefix = '🆘 ',
-  local hasEmergency = vars.emergencyEnabled && std.length(vars.emergencyNodes) > 0,
+  local hasEmergencyProvider = vars.emergencyEnabled && std.length(vars.emergencyNodes) > 0,
   local emergencyProvider = mihomo.InlineProvider {
     name: 'emergency',
     nodes: vars.emergencyNodes,
     prefix: emergencyPrefix,
   },
-  local emergencyProviders = if hasEmergency then [emergencyProvider] else [],
-  local emergency = mihomo.Group { name: '🆘 应急节点', providers: [emergencyProvider] },
-  local emergencyGroups = if hasEmergency then [emergency] else [],
+  local emergencyProviders = if hasEmergencyProvider then [emergencyProvider] else [],
 
   local httpUrls = [p.url for p in vars.providers if std.objectHas(p, 'url')],
   local defaultSubTestUrl =
@@ -60,10 +59,18 @@ local Profile = {
 
   local regularProviders = [
     if std.objectHas(p, 'url') && p.proxy == null then
-      p { proxy: if hasEmergency then subscriptionDownload else mihomo.DIRECT }
+      p { proxy: if hasEmergencyProvider then subscriptionDownload else mihomo.DIRECT }
     else p
     for p in vars.providers
   ],
+
+  local emergency = mihomo.Group {
+    name: '🆘 应急节点',
+    providers: emergencyProviders + regularProviders,
+    excludeType: 'direct',
+    filter: vars.emergencyFilter,
+  },
+  local emergencyGroups = if vars.emergencyEnabled then [emergency] else [],
 
   local latency = latencyGroup {
     providers: regularProviders,
@@ -136,7 +143,7 @@ local Profile = {
 
     groups: [
       select,
-    ] + emergencyGroups + (if hasEmergency then [subscriptionDownload] else []) + [
+    ] + emergencyGroups + (if hasEmergencyProvider then [subscriptionDownload] else []) + [
       manual,
       auto,
       telegram,
