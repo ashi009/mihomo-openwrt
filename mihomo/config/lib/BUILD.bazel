@@ -1,10 +1,4 @@
-load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library", "jsonnet_to_json")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-
-exports_files(
-    ["config_test.sh"],
-    visibility = ["//mihomo/config/template:__pkg__"],
-)
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
 
 jsonnet_library(
     name = "mihomo",
@@ -15,39 +9,4 @@ jsonnet_library(
         "//mihomo/config/lib/api:proxy",
         "//mihomo/config/lib/api:rule",
     ],
-)
-
-jsonnet_to_json(
-    name = "_config_test_json",
-    testonly = True,
-    src = "config_test.jsonnet",
-    multiple_outputs = True,
-    outs = [
-        "minimal.json",
-        "client.json",
-        "native.json",
-    ],
-    deps = [
-        ":mihomo",
-        "//mihomo/config/lib/api:proxy",
-    ],
-)
-
-sh_test(
-    name = "config_test",
-    size = "small",
-    srcs = ["config_test.sh"],
-    args = [
-        "$(location //mihomo)",
-        "$(location :minimal.json)",
-        "$(location :client.json)",
-        "$(location :native.json)",
-    ],
-    data = [
-        ":client.json",
-        ":minimal.json",
-        ":native.json",
-        "//mihomo",
-    ],
-    target_compatible_with = ["@platforms//os:linux"],
 )

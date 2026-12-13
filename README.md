@@ -34,18 +34,7 @@ apk add --allow-untrusted /tmp/mihomo-native-*.apk
 
 - **生成式 Schema 层（[mihomo/config/lib/api/](mihomo/config/lib/api/)）**：由工具从上游 `mihomo`、`sing-tun` 与 `mihomo/component/tailnet` Go AST 直接生成，受 `*_schema_test` 新鲜度校验约束（变更 Go 配置字段后运行 `bazel run //mihomo/config/lib/api:update`）。
 - **声明式原型库（[mihomo/config/lib/mihomo.libsonnet](mihomo/config/lib/mihomo.libsonnet)）**：提供 `Config`、`NativeCapture`、`Tailnet`、`SmartGroup`、`UrlTestGroup`、`FallbackGroup`、`Subscription` 与 `manifestYaml` 等底层原型（不硬编码具体 rule-set），可在独立仓库中通过 `bazel build` 渲染并经真实 `mihomo -t` 校验。
-- **通用配置模板（[mihomo/config/template/profile.libsonnet](mihomo/config/template/profile.libsonnet)）**：提供实例化后的默认分流规则集、地区与服务策略组及 `Profile` / `FlClash` / `Native` 模板；私有仓库只需提供订阅与自建节点并用 Bazel 渲染（例如 `jsonnet_to_json`）：
-
-```jsonnet
-local mihomo = import 'mihomo/config/lib/mihomo.libsonnet';
-local profile = import 'mihomo/config/template/profile.libsonnet';
-
-{
-  'config.yaml': mihomo.manifestYaml(profile.Native {
-    providers:: [mihomo.Subscription { name: 'main', url: 'https://...' }],
-  }),
-}
-```
+- **通用配置模板（[mihomo/config/template/profile.libsonnet](mihomo/config/template/profile.libsonnet)）**：提供实例化后的默认分流规则集、地区与服务策略组及 `Profile` / `FlClash` / `Native` 模板；私有仓库可直接参考入口示例 [example.jsonnet](mihomo/config/example.jsonnet)（`bazel build //mihomo/config:example`），只保留自己的订阅与自建节点并用 Bazel 渲染。
 
 新路由器可在本机用版本锁定的官方 `get-authkey`（需联网与 Go/Bazel）直接通过 OAuth 换取一次性、非临时节点的 auth key。OAuth 客户端需具备 `auth_keys` 权限及对应 tags（参见 [Tailscale OAuth 文档](https://tailscale.com/docs/features/oauth-clients)）；凭据仅留在部署机环境变量中：
 
@@ -62,7 +51,7 @@ local profile = import 'mihomo/config/template/profile.libsonnet';
 mihomo/
 ├── BUILD.bazel      统一二进制、APK、多架构输出与发版入口
 ├── component/       一等核心模块（native 生命周期、Smart 策略组、Tailnet 后端）
-├── config/          Jsonnet Schema 生成器、api/*.libsonnet、lib/mihomo.libsonnet 与 template/profile.libsonnet
+├── config/          Jsonnet Schema 生成器、lib/、template/ 与简化示例 example.jsonnet
 ├── rootfs/          procd init、fw4 防火墙规则与升级保留文件树
 └── tests/           特征裁剪与 Linux Docker 端到端集成测试
 patches/             按上游仓库分目录管理的 git format-patch 补丁序列

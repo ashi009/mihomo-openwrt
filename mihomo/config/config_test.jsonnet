@@ -36,11 +36,22 @@ local emergencyNodes = [
   },
 ];
 
+local minimalGroup = mihomo.SmartGroup { name: 'Select', providers: [mainProvider] };
+
 {
-  'client.json': mihomo.finalize(profile.FlClash {
-    providers:: [mainProvider],
+  // Verifies defaults require no hardcoded cn-ip or cn-domain rule-sets.
+  'minimal.json': mihomo.finalize(mihomo.Config {
+    providers: [mainProvider],
+    groups: [minimalGroup],
+    capture: mihomo.NativeCapture {
+      lanInterfaces: [],
+      sources: ['192.168.1.0/24'],
+      dashboard: false,
+    },
+    routing: [{ match: minimalGroup }],
   }),
-  'native.json': mihomo.finalize(profile.Native {
+  // Replaces br-lan interface lookup with static CIDRs for Linux CI sandboxes.
+  'profile_native.json': mihomo.finalize(profile.Native {
     providers:: [subProvider],
     emergencyNodes:: emergencyNodes,
     extraFakeIpBypassDomains:: ['+.corp.example'],
