@@ -1,0 +1,73 @@
+name: build and publish mrs rules
+
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'rules/**'
+      - 'tools/rulekit/**'
+      - '.github/workflows/rules.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rules:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: bazel-contrib/setup-bazel@0.15.0
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - name: Build rulekit and render template config
+        run: |
+          bazel test //tools/rulekit/...
+          bazel build //tools/rulekit/cmd/rulekit //mihomo/config:example
+      - name: Build, audit, and assert .mrs rule-sets
+        run: |
+          RULEKIT=bazel-bin/tools/rulekit/cmd/rulekit/rulekit_/rulekit
+          "$RULEKIT" build -manifest rules/manifest.yaml -cache /tmp/rulekit-cache -out dist/rules
+          "$RULEKIT" audit -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules
+          "$RULEKIT" sim -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules -assert rules/assertions.yaml
+      - name: Publish rules branch
+        run: |
+          set -euo pipefail
+          CHANGED=1
+          if git fetch origin rules --depth=1 2>/dev/null && git show origin/rules:manifest.json >/tmp/prev-manifest.json 2>/dev/null; then
+            if python3 -c '
+          import json, sys
+          def sig(p):
+              d = json.load(open(p))
+              return sorted((a["file"], a["sha256"]) for a in d.get("artifacts", []))
+          sys.exit(0 if sig("/tmp/prev-manifest.json") == sig("dist/rules/manifest.json") else 1)
+          '; then
+              CHANGED=0
+            fi
+          fi
+          if [ "$CHANGED" -eq 0 ]; then
+            echo "Rules unchanged; skipping push."
+            exit 0
+          fi
+
+          STAGE=$(mktemp -d)
+          TMP_IDX=$(mktemp)
+          rm -f "$TMP_IDX"
+          trap 'rm -rf "$STAGE" "$TMP_IDX"' EXIT
+          cp dist/rules/*.mrs dist/rules/manifest.json "$STAGE"/
+          GIT_INDEX_FILE="$TMP_IDX" git --work-tree="$STAGE" add -A
+          TREE=$(GIT_INDEX_FILE="$TMP_IDX" git write-tree)
+          COMMIT=$(GIT_AUTHOR_NAME="github-actions[bot]" \
+            GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
+            GIT_COMMITTER_NAME="github-actions[bot]" \
+            GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
+            git commit-tree "$TREE" -m "chore(rules): update compiled .mrs rule-sets")
+          git push --force origin "$COMMIT:refs/heads/rules"

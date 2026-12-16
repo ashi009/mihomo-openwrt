@@ -1,0 +1,250 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --bg-page-light: #f5f7fa;
+  --bg-page-dark: #0b0e14;
+  --bg-surface-light: #ffffff;
+  --bg-surface-dark: #111620;
+  --bg-subtle-light: #eef2f7;
+  --bg-subtle-dark: #171d29;
+
+  --text-primary-light: #0f172a;
+  --text-primary-dark: #e6edf7;
+  --text-muted-light: #475569;
+  --text-muted-dark: #94a3b8;
+
+  --border-light: #dce3ec;
+  --border-dark: #232c3d;
+
+  --accent-light: #2563eb;
+  --accent-dark: #60a5fa;
+  --accent-fg-light: #ffffff;
+  --accent-fg-dark: #071224;
+
+  --direct-light: #047857;
+  --direct-dark: #34d399;
+  --proxy-light: #4338ca;
+  --proxy-dark: #818cf8;
+  --ai-light: #0369a1;
+  --ai-dark: #38bdf8;
+  --reject-light: #be123c;
+  --reject-dark: #fb7185;
+  --warn-light: #b45309;
+  --warn-dark: #fbbf24;
+
+  --background: var(--bg-page-light);
+  --surface: var(--bg-surface-light);
+  --subtle: var(--bg-subtle-light);
+  --foreground: var(--text-primary-light);
+  --muted-foreground: var(--text-muted-light);
+  --border: var(--border-light);
+  --accent: var(--accent-light);
+  --accent-foreground: var(--accent-fg-light);
+
+  --tone-direct: var(--direct-light);
+  --tone-proxy: var(--proxy-light);
+  --tone-ai: var(--ai-light);
+  --tone-reject: var(--reject-light);
+  --tone-warn: var(--warn-light);
+
+  @media (prefers-color-scheme: dark) {
+    --background: var(--bg-page-dark);
+    --surface: var(--bg-surface-dark);
+    --subtle: var(--bg-subtle-dark);
+    --foreground: var(--text-primary-dark);
+    --muted-foreground: var(--text-muted-dark);
+    --border: var(--border-dark);
+    --accent: var(--accent-dark);
+    --accent-foreground: var(--accent-fg-dark);
+
+    --tone-direct: var(--direct-dark);
+    --tone-proxy: var(--proxy-dark);
+    --tone-ai: var(--ai-dark);
+    --tone-reject: var(--reject-dark);
+    --tone-warn: var(--warn-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --background: light-dark(var(--bg-page-light), var(--bg-page-dark));
+    --surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+    --subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
+    --foreground: light-dark(var(--text-primary-light), var(--text-primary-dark));
+    --muted-foreground: light-dark(var(--text-muted-light), var(--text-muted-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --accent-foreground: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
+
+    --tone-direct: light-dark(var(--direct-light), var(--direct-dark));
+    --tone-proxy: light-dark(var(--proxy-light), var(--proxy-dark));
+    --tone-ai: light-dark(var(--ai-light), var(--ai-dark));
+    --tone-reject: light-dark(var(--reject-light), var(--reject-dark));
+    --tone-warn: light-dark(var(--warn-light), var(--warn-dark));
+  }
+
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  accent-color: var(--accent);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Single-row accessible tabs with border-block-end indicator */
+.wb-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wb-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-tab {
+  position: relative;
+  flex: none;
+  padding: 0.625rem 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wb-tab:hover {
+  color: var(--foreground);
+}
+
+.wb-tab[aria-selected="true"],
+.wb-tab[data-state="active"] {
+  color: var(--foreground);
+}
+
+.wb-tab[aria-selected="true"]::after,
+.wb-tab[data-state="active"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--accent);
+}
+
+/* Responsive data table wrapper */
+.table-region {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background-color: var(--surface);
+}
+
+.rk-table {
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: start;
+  font-size: 0.8125rem;
+}
+
+.rk-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background-color: var(--subtle);
+}
+
+.rk-table th {
+  padding: 0.625rem 0.875rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  border-block-end: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.rk-table td {
+  padding: 0.625rem 0.875rem;
+  border-block-end: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.rk-table tbody tr:last-child td {
+  border-block-end: none;
+}
+
+.rk-table tbody tr {
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rk-table tbody tr:hover {
+  background-color: var(--subtle);
+}
+
+@container (width < 640px) {
+  .rk-table-stack,
+  .rk-table-stack thead,
+  .rk-table-stack tbody,
+  .rk-table-stack tr,
+  .rk-table-stack th,
+  .rk-table-stack td {
+    display: block;
+  }
+
+  .rk-table-stack thead {
+    display: none;
+  }
+
+  .rk-table-stack tr {
+    padding: 0.625rem 0.75rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .rk-table-stack td {
+    padding: 0.25rem 0;
+    border-block-end: none;
+  }
+
+  .rk-table-stack td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

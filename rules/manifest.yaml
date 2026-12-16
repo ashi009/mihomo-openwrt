@@ -1,0 +1,167 @@
+sources:
+  geosite-private:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs
+    intent: Private, local, and LAN-reserved domains (.local, .lan, home router domains)
+  geoip-private:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/private.mrs
+    intent: RFC1918, loopback, link-local, CGNAT, and multicast IP ranges
+  geosite-apple-cn:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple-cn.mrs
+    intent: Apple services and App Store/iCloud CDN hosts accessible directly in China
+  geosite-microsoft-cn:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft@cn.mrs
+    intent: Microsoft China CDN, Windows Update, and Office downloads safe for direct access
+  geosite-steam-cn:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam@cn.mrs
+    intent: Steam game content download CDNs accessible directly in China
+  geosite-google-gemini:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google-gemini.mrs
+    intent: Google Gemini, AI Studio, NotebookLM, and Google AI endpoints
+  geosite-ai:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.mrs
+    intent: International AI services (OpenAI, Anthropic, Perplexity, etc.)
+  quixotic-ai:
+    url: https://raw.githubusercontent.com/QuixoticHeart/rule-set/refs/heads/ruleset/meta/ai.list
+    intent: Supplemental AI platforms, Copilot, and Apple Intelligence endpoints
+  geosite-ads:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
+    intent: Ad-serving and tracking domains for REJECT blocking
+  anti-ad:
+    url: https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-clash.yaml
+    intent: Comprehensive Chinese & global ad-blocking and tracking domains (anti-AD)
+  awavenue-ads:
+    url: https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Clash.yaml
+    intent: Mobile app splash-screen and SDK ad-blocking domains (AWAvenue)
+  geosite-netflix:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netflix.mrs
+    intent: Netflix streaming domains requiring region-specific proxy selection
+  geoip-netflix:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/netflix.mrs
+    intent: Netflix CDN/API IP ranges requiring region-specific proxy selection
+  geosite-bahamut:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bahamut.mrs
+    intent: Bahamut Anime Crazy domains requiring Taiwan proxy nodes
+  geosite-bilibili:
+    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bilibili.mrs
+    intent: Bilibili domestic and HK/MO/TW streaming domains
+  quixotic-cn-domain:
+    url: https://raw.githubusercontent.com/QuixoticHeart/rule-set/refs/heads/ruleset/meta/domain/cn.mrs
+    intent: Mainland China domestic domain catalog
+  quixotic-cn-ip:
+    url: https://raw.githubusercontent.com/QuixoticHeart/rule-set/refs/heads/ruleset/meta/ipcidr/cn.mrs
+    intent: Mainland China IP CIDR catalog
+
+sets:
+  - name: google-ai
+    behavior: domain
+    intent: Google AI, Gemini, Vertex AI, and Antigravity hosts routed to US unlock nodes
+    inputs:
+      - geosite-google-gemini
+    inline:
+      - '+.googleapis.com'
+      - '+.clients6.google.com'
+      - stitch.withgoogle.com
+      - '+.antigravity-unleash.goog'
+      - '+.antigravity.google'
+      - '+.aistudio.google.com'
+      - '+.gemini.google.com'
+      - '+.gemini.gstatic.com'
+      - appsgenaiserver-pa.clients.google.com
+      - geminiweb-pa.clients.google.com
+      - '+.makersuite.google.com'
+      - '+.notebooklm.google.com'
+
+  - name: ai
+    behavior: domain
+    intent: Non-Google AI platforms, Copilot, and Apple Relay routed to JP/SG/US AI nodes
+    inputs:
+      - geosite-ai
+      - quixotic-ai
+    excludes:
+      - google-ai
+
+  - name: netflix
+    behavior: domain
+    intent: Netflix streaming domains with dedicated region selector
+    inputs:
+      - geosite-netflix
+    excludes:
+      - google-ai
+      - ai
+
+  - name: bahamut
+    behavior: domain
+    intent: Bahamut streaming domains routed via Taiwan nodes by default
+    inputs:
+      - geosite-bahamut
+    excludes:
+      - google-ai
+      - ai
+      - netflix
+
+  - name: bilibili
+    behavior: domain
+    intent: Bilibili domains routed direct by default with TW/HK fallback option
+    inputs:
+      - geosite-bilibili
+    excludes:
+      - google-ai
+      - ai
+      - netflix
+      - bahamut
+
+  - name: reject
+    behavior: domain
+    intent: Ad-blocking domain set routed to REJECT
+    inputs:
+      - geosite-ads
+      - anti-ad
+      - awavenue-ads
+    excludes:
+      - google-ai
+      - ai
+      - netflix
+      - bahamut
+      - bilibili
+    exclude_inline:
+      - '+.crl.microsoft.com' # Windows / TLS certificate revocation list (false positive in anti-AD)
+
+  - name: direct-domain
+    behavior: domain
+    intent: Domestic CN domains plus Apple/Microsoft/Steam China CDN and private domains
+    inputs:
+      - geosite-private
+      - geosite-apple-cn
+      - geosite-microsoft-cn
+      - geosite-steam-cn
+      - quixotic-cn-domain
+    excludes:
+      - google-ai
+      - ai
+      - netflix
+      - bahamut
+      - bilibili
+      - reject
+
+  - name: private-ip
+    behavior: ipcidr
+    intent: Private/LAN IP ranges always routed direct without DNS resolution
+    inputs:
+      - geoip-private
+
+  - name: netflix-ip
+    behavior: ipcidr
+    intent: Netflix IP prefixes routed to Netflix group without extra DNS resolution
+    inputs:
+      - geoip-netflix
+    excludes:
+      - private-ip
+
+  - name: cn-ip
+    behavior: ipcidr
+    intent: Mainland China IP CIDRs for fallback direct routing after domain rules
+    inputs:
+      - quixotic-cn-ip
+    excludes:
+      - private-ip
+      - netflix-ip

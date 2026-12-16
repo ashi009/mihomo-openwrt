@@ -1,0 +1,184 @@
+- name: google-ai-gemini
+  host: gemini.google.com
+  expect_target: 💬 Google AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: google-ai-aistudio
+  host: aistudio.google.com
+  expect_target: 💬 Google AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: google-ai-antigravity
+  host: antigravity.google
+  expect_target: 💬 Google AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: google-ai-notebooklm
+  host: notebooklm.google.com
+  expect_target: 💬 Google AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: ai-chatgpt
+  host: chatgpt.com
+  expect_target: 💬 AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: ai-openai-api
+  host: api.openai.com
+  expect_target: 💬 AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: ai-openai-azure-assets
+  host: openaiassets.blob.core.windows.net
+  expect_target: 💬 AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: ai-copilot
+  host: copilot.microsoft.com
+  expect_target: 💬 AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: ai-apple-relay
+  host: apple-relay.apple.com
+  expect_target: 💬 AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: ai-claude
+  host: claude.ai
+  expect_target: 💬 AI
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: streaming-netflix
+  host: www.netflix.com
+  expect_target: 🎥 奈飞视频
+  expect_dns_bypass_direct: false
+
+- name: streaming-bahamut
+  host: ani.gamer.com.tw
+  expect_target: 📺 巴哈姆特
+  expect_dns_bypass_direct: false
+
+- name: streaming-bilibili
+  host: www.bilibili.com
+  expect_target: 📺 哔哩哔哩
+  expect_dns_bypass_direct: true
+  expect_dns_policy: rule-set:Bilibili
+
+- name: tailscale-controlplane
+  host: controlplane.tailscale.com
+  expect_target: 🔗 Tailscale
+  expect_dns_bypass_direct: true
+
+- name: tailscale-derp
+  host: derp1.tailscale.com
+  expect_target: 🔗 Tailscale
+  expect_dns_bypass_direct: true
+
+- name: tailscale-log
+  host: log.tailscale.com
+  expect_target: 🔗 Tailscale
+  expect_dns_bypass_direct: true
+
+- name: tailscale-login-proxy
+  host: login.tailscale.com
+  expect_target: 🚀 节点选择
+  expect_dns_bypass_direct: false
+
+- name: direct-baidu
+  host: www.baidu.com
+  expect_target: 🎯 全球直连
+  expect_dns_bypass_direct: true
+  expect_dns_policy: rule-set:DirectDomain
+
+- name: direct-qq
+  host: www.qq.com
+  expect_target: 🎯 全球直连
+  expect_dns_bypass_direct: true
+  expect_dns_policy: rule-set:DirectDomain
+
+- name: direct-apple-cdn
+  host: updates.cdn-apple.com
+  expect_target: 🎯 全球直连
+  expect_dns_bypass_direct: true
+  expect_dns_policy: rule-set:DirectDomain
+
+- name: direct-steam-cdn
+  host: st.dl.bscstorage.net
+  expect_target: 🎯 全球直连
+  expect_dns_bypass_direct: true
+  expect_dns_policy: rule-set:DirectDomain
+
+- name: proxy-steam-community
+  host: steamcommunity.com
+  expect_target: 🚀 节点选择
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: proxy-youtube
+  host: www.youtube.com
+  expect_target: 🚀 节点选择
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: proxy-github
+  host: github.com
+  expect_target: 🚀 节点选择
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: proxy-telegram
+  host: t.me
+  expect_target: 🚀 节点选择
+  expect_dns_bypass_direct: false
+  expect_dns_policy: default
+
+- name: tailnet-magicdns
+  host: router.tailnet.ts.net
+  expect_target: 🎯 全球直连
+  expect_dns_bypass_direct: true
+  expect_dns_policy: +.ts.net
+
+- name: reject-ad-plus
+  host: ad-plus.cn
+  expect_target: 🛑 广告拦截
+  expect_dns_bypass_direct: false
+
+- name: reject-adcome
+  host: adcome.cn
+  expect_target: 🛑 广告拦截
+  expect_dns_bypass_direct: false
+
+- name: reject-51la
+  host: 51.la
+  expect_target: 🛑 广告拦截
+  expect_dns_bypass_direct: false
+
+- name: reject-2cnt
+  host: 2cnt.net
+  expect_target: 🛑 广告拦截
+  expect_dns_bypass_direct: false
+
+- name: reject-umeng-ad
+  host: aaid.umeng.com
+  expect_target: 🛑 广告拦截
+  expect_dns_bypass_direct: false
+
+- name: reject-doubleclick
+  host: stats.g.doubleclick.net
+  expect_target: 🛑 广告拦截
+  expect_dns_bypass_direct: false
+
+- name: allow-microsoft-crl
+  host: crl.microsoft.com
+  expect_target: 🚀 节点选择
+  expect_dns_bypass_direct: false

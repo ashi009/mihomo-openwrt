@@ -27,6 +27,7 @@ local Private = {
   emergencyNodes:: emergencyNodes,
   // extraFakeIpBypassDomains:: ['+.corp.example'],
   // extraDirectRules:: ['DOMAIN-SUFFIX,corp.example'],
+  // mrsRulesBaseUrl:: 'https://cdn.jsdelivr.net/gh/ashi009/mihomo-openwrt@rules',
 };
 
 local FlClash = profile.FlClash + Private;
@@ -50,4 +51,5 @@ local Native = profile.Native + Private {
 {
   'flclash.yaml': mihomo.manifestYaml(FlClash),
   'native.yaml': mihomo.manifestYaml(Native),
+  'native-mrs.yaml': mihomo.manifestYaml(Native + { mrsRulesDir:: 'ruleset' }),
 }

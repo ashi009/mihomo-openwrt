@@ -9,6 +9,7 @@ jsonnet_to_json(
     outs = [
         "flclash.yaml",
         "native.yaml",
+        "native-mrs.yaml",
     ],
     deps = [
         "//mihomo/config/lib:mihomo",
