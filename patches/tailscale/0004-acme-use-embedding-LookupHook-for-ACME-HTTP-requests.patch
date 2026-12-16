@@ -1,0 +1,106 @@
+From 7bbbe1adf25b9c3183a7f0d2841c740186477e9f Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:47:53 +0800
+Subject: [PATCH] acme: use embedding LookupHook for ACME HTTP requests
+
+Mihomo traps net.DefaultResolver to enforce its own DNS pipeline, so embedded ACME requests must resolve through b.Sys().LookupHook using dnscache.Dialer and skip the best-effort net.Resolver TXT pre-check.
+---
+ feature/acme/cert.go      | 15 +++++++++------
+ feature/acme/certstore.go | 21 +++++++++++++++++++++
+ 2 files changed, 30 insertions(+), 6 deletions(-)
+
+diff --git a/feature/acme/cert.go b/feature/acme/cert.go
+index 9985efc..9749576 100644
+--- a/feature/acme/cert.go
++++ b/feature/acme/cert.go
+@@ -318,7 +318,7 @@ func (e *extension) domainRenewalTimeByARI(b *ipnlocal.LocalBackend, cs certStor
+ 	if len(blocks) < 1 {
+ 		return time.Time{}, fmt.Errorf("could not parse certificate chain from certStore, got %d PEM block(s)", len(blocks))
+ 	}
+-	ac, err := e.acmeClient(cs)
++	ac, err := e.acmeClientForBackend(b, cs)
+ 	if err != nil {
+ 		return time.Time{}, err
+ 	}
+@@ -375,7 +375,7 @@ var getCertPEM = func(ctx context.Context, e *extension, b *ipnlocal.LocalBacken
+ 		defer e.setCertPending(b, domain, false)
+ 	}
+ 
+-	ac, err := e.acmeClient(cs)
++	ac, err := e.acmeClientForBackend(b, cs)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -675,10 +675,13 @@ func fulfillACMEDNS01Challenge(ctx context.Context, b *ipnlocal.LocalBackend, ac
+ 		// Do a best-effort lookup to see if we've already created this DNS name
+ 		// in a previous attempt. Don't burn too much time on it, though. Worst
+ 		// case we ask the server to create something that already exists.
+-		var resolver net.Resolver
+-		lookupCtx, lookupCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+-		txts, _ := resolver.LookupTXT(lookupCtx, key)
+-		lookupCancel()
++		var txts []string
++		if b.Sys() == nil || b.Sys().LookupHook == nil {
++			var resolver net.Resolver
++			lookupCtx, lookupCancel := context.WithTimeout(ctx, 500*time.Millisecond)
++			txts, _ = resolver.LookupTXT(lookupCtx, key)
++			lookupCancel()
++		}
+ 		if slices.Contains(txts, rec) {
+ 			logf("TXT record already existed for %s", key)
+ 		} else {
+diff --git a/feature/acme/certstore.go b/feature/acme/certstore.go
+index 0c77fba..f01356b 100644
+--- a/feature/acme/certstore.go
++++ b/feature/acme/certstore.go
+@@ -17,6 +17,8 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"net"
++	"net/http"
+ 	"os"
+ 	"path/filepath"
+ 	"runtime"
+@@ -32,6 +34,7 @@ import (
+ 	"tailscale.com/ipn/store"
+ 	"tailscale.com/ipn/store/mem"
+ 	"tailscale.com/net/bakedroots"
++	"tailscale.com/net/dnscache"
+ 	xacme "tailscale.com/tempfork/acme"
+ 	"tailscale.com/util/testenv"
+ 	"tailscale.com/version"
+@@ -395,6 +398,10 @@ func (e *extension) acmeKey(cs certStore) (crypto.Signer, error) {
+ }
+ 
+ func (e *extension) acmeClient(cs certStore) (*xacme.Client, error) {
++	return e.acmeClientForBackend(nil, cs)
++}
++
++func (e *extension) acmeClientForBackend(b *ipnlocal.LocalBackend, cs certStore) (*xacme.Client, error) {
+ 	key, err := e.acmeKey(cs)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("acmeKey: %w", err)
+@@ -402,8 +409,22 @@ func (e *extension) acmeClient(cs certStore) (*xacme.Client, error) {
+ 	// Note: if we add support for additional ACME providers (other than
+ 	// LetsEncrypt), we should make sure that they support ARI extension (see
+ 	// shouldStartDomainRenewalARI).
++	var httpClient *http.Client
++	if b != nil && b.Sys() != nil && b.Sys().LookupHook != nil {
++		tr := http.DefaultTransport.(*http.Transport).Clone()
++		tr.DialContext = dnscache.Dialer(
++			(&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
++			&dnscache.Resolver{
++				LookupHook:  b.Sys().LookupHook,
++				UseLastGood: true,
++				Logf:        e.logf,
++			},
++		)
++		httpClient = &http.Client{Transport: tr}
++	}
+ 	return &xacme.Client{
+ 		Key:          key,
++		HTTPClient:   httpClient,
+ 		UserAgent:    "tailscaled/" + version.Long(),
+ 		DirectoryURL: envknob.String("TS_DEBUG_ACME_DIRECTORY_URL"),
+ 	}, nil

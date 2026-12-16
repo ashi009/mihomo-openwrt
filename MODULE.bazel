@@ -112,6 +112,7 @@ go_deps.archive_override(
         "//patches:mihomo/0005-capture-rule-driven-DNS-bypass-Capture-Wins-and-sele.patch",
         "//patches:mihomo/0006-build-slim-add-slim_-replacements-and-gazelle-exclud.patch",
         "//patches:mihomo/0007-feat-smart-replace-fork-smart-with-native-SRE-smart-.patch",
+        "//patches:mihomo/0008-hub-serve-controller-TLS-with-tailnet-ACME-certifica.patch",
     ],
     path = "github.com/metacubex/mihomo",
     sha256 = "e9f8a914d0bbf8d2ef08e0c88e51586ca5f4ad08b324ddce8c5e93c2541ce06e",
@@ -134,6 +135,7 @@ go_deps.module_override(
         "//patches:tailscale/0001-tstun-allow-injected-packets-without-netstack.patch",
         "//patches:tailscale/0002-net-add-an-embedding-DNS-lookup-hook.patch",
         "//patches:tailscale/0003-net-batching-lower-MaximumWriteBatchSize-to-64.patch",
+        "//patches:tailscale/0004-acme-use-embedding-LookupHook-for-ACME-HTTP-requests.patch",
     ],
     path = "tailscale.com",
 )
