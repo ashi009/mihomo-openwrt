@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"tailscale.com/derp/derpserver"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/net/netns"
 	"tailscale.com/net/stun/stuntest"
 	"tailscale.com/tailcfg"
@@ -254,6 +255,51 @@ func TestNativeSubnetAndMagicDNS(t *testing.T) {
 		changed.Hostname = "changed"
 		if _, err := Normalize(changed); err == nil {
 			t.Fatal("identity change accepted without restart")
+		}
+	})
+
+	t.Run("cert_pair", func(t *testing.T) {
+		mu.Lock()
+		active = nil
+		mu.Unlock()
+		if _, _, err := CertPair(ctx, ""); err == nil {
+			t.Fatal("empty serverName accepted")
+		}
+		if _, _, err := CertPair(ctx, "probe.ts.net"); err == nil {
+			t.Fatal("CertPair succeeded without running service")
+		}
+
+		mu.Lock()
+		active = gateway
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			active = nil
+			mu.Unlock()
+		}()
+
+		wantCert := []byte("TEST-CERT-PEM")
+		wantKey := []byte("TEST-KEY-PEM")
+		certDomain := cfg.Hostname + "." + control.MagicDNSDomain
+		gateway.backend.ForTest().ConfigureCerts(func(host string) (*ipnlocal.TLSCertKeyPair, error) {
+			if host != certDomain {
+				return nil, os.ErrNotExist
+			}
+			return &ipnlocal.TLSCertKeyPair{CertPEM: wantCert, KeyPEM: wantKey}, nil
+		})
+		defer gateway.backend.ForTest().ConfigureCerts(nil)
+
+		gotCert, gotKey, err := CertPair(ctx, certDomain)
+		if err != nil {
+			t.Fatalf("CertPair(%q): %v", certDomain, err)
+		}
+		if !bytes.Equal(gotCert, wantCert) || !bytes.Equal(gotKey, wantKey) {
+			t.Fatalf("CertPair(%q) = (%q, %q), want (%q, %q)", certDomain, gotCert, gotKey, wantCert, wantKey)
+		}
+		if gotCert, gotKey, err = CertPair(ctx, cfg.Hostname); err != nil {
+			t.Fatalf("CertPair(%q): %v", cfg.Hostname, err)
+		} else if !bytes.Equal(gotCert, wantCert) || !bytes.Equal(gotKey, wantKey) {
+			t.Fatalf("CertPair(%q) = (%q, %q), want (%q, %q)", cfg.Hostname, gotCert, gotKey, wantCert, wantKey)
 		}
 	})
 

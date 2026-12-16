@@ -1,0 +1,109 @@
+From 6e229e349e238e93d5b5b8224a653df81584470b Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 08:09:19 +0800
+Subject: [PATCH] hub: serve controller TLS with tailnet ACME certificates
+
+Allow external-controller-tls to dynamically fetch Tailscale MagicDNS (*.ts.net) Let's Encrypt certificates via tailnet.CertPair when tailnet is enabled and no static tls.certificate/tls.private-key is configured.
+---
+ hub/hub.go          | 25 +++++++++++++++++++++++++
+ hub/route/server.go | 19 ++++++++++++-------
+ 2 files changed, 37 insertions(+), 7 deletions(-)
+
+diff --git a/hub/hub.go b/hub/hub.go
+index 29ddd2e..c0dd049 100644
+--- a/hub/hub.go
++++ b/hub/hub.go
+@@ -1,10 +1,16 @@
+ package hub
+ 
+ import (
++	"context"
++	"errors"
++
++	"github.com/metacubex/mihomo/component/tailnet"
+ 	"github.com/metacubex/mihomo/config"
+ 	"github.com/metacubex/mihomo/hub/executor"
+ 	"github.com/metacubex/mihomo/hub/route"
+ 	"github.com/metacubex/mihomo/log"
++
++	"github.com/metacubex/tls"
+ )
+ 
+ type Option func(*config.Config)
+@@ -61,6 +67,24 @@ func applyRoute(cfg *config.Config) {
+ 	if cfg.Controller.ExternalUI != "" {
+ 		route.SetUIPath(cfg.Controller.ExternalUI)
+ 	}
++	var getCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
++	if cfg.Tailnet.Enable && cfg.TLS.Certificate == "" && cfg.TLS.PrivateKey == "" {
++		getCertificate = func(hi *tls.ClientHelloInfo) (*tls.Certificate, error) {
++			if hi == nil {
++				return nil, errors.New("no TLS ClientHelloInfo")
++			}
++			certPEM, keyPEM, err := tailnet.CertPair(context.Background(), hi.ServerName)
++			if err != nil {
++				log.Warnln("[Tailnet] TLS cert for %q: %v", hi.ServerName, err)
++				return nil, err
++			}
++			cert, err := tls.X509KeyPair(certPEM, keyPEM)
++			if err != nil {
++				return nil, err
++			}
++			return &cert, nil
++		}
++	}
+ 	route.ReCreateServer(&route.Config{
+ 		Addr:           cfg.Controller.ExternalController,
+ 		TLSAddr:        cfg.Controller.ExternalControllerTLS,
+@@ -70,6 +94,7 @@ func applyRoute(cfg *config.Config) {
+ 		Secret:         cfg.Controller.Secret,
+ 		Certificate:    cfg.TLS.Certificate,
+ 		PrivateKey:     cfg.TLS.PrivateKey,
++		GetCertificate: getCertificate,
+ 		ClientAuthType: cfg.TLS.ClientAuthType,
+ 		ClientAuthCert: cfg.TLS.ClientAuthCert,
+ 		EchKey:         cfg.TLS.EchKey,
+diff --git a/hub/route/server.go b/hub/route/server.go
+index 6d37d48..8f1acfc 100644
+--- a/hub/route/server.go
++++ b/hub/route/server.go
+@@ -66,6 +66,7 @@ type Config struct {
+ 	Secret         string
+ 	Certificate    string
+ 	PrivateKey     string
++	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+ 	ClientAuthType string
+ 	ClientAuthCert string
+ 	EchKey         string
+@@ -196,10 +197,16 @@ func startTLS(cfg *Config) {
+ 
+ 	// handle tlsAddr
+ 	if len(cfg.TLSAddr) > 0 {
+-		certLoader, err := ca.NewTLSKeyPairLoader(cfg.Certificate, cfg.PrivateKey)
+-		if err != nil {
+-			log.Errorln("External controller tls listen error: %s", err)
+-			return
++		getCertificate := cfg.GetCertificate
++		if getCertificate == nil {
++			certLoader, err := ca.NewTLSKeyPairLoader(cfg.Certificate, cfg.PrivateKey)
++			if err != nil {
++				log.Errorln("External controller tls listen error: %s", err)
++				return
++			}
++			getCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
++				return certLoader()
++			}
+ 		}
+ 
+ 		lc := inbound.NewListenConfig()
+@@ -213,9 +220,7 @@ func startTLS(cfg *Config) {
+ 		log.Infoln("RESTful API tls listening at: %s", l.Addr().String())
+ 		tlsConfig := &tls.Config{Time: ntp.Now}
+ 		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
+-		tlsConfig.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+-			return certLoader()
+-		}
++		tlsConfig.GetCertificate = getCertificate
+ 		tlsConfig.ClientAuth = ca.ClientAuthTypeFromString(cfg.ClientAuthType)
+ 		if len(cfg.ClientAuthCert) > 0 {
+ 			if tlsConfig.ClientAuth == tls.NoClientCert {
