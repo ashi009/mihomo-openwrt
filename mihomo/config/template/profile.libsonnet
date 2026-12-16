@@ -17,6 +17,7 @@ local Profile = {
   useSmart:: false,
   emergencyEnabled:: true,
   subscriptionTestUrl:: null,
+  apiTlsAddress:: null,
   localProxyPort:: null,
   remoteNameservers:: null,
   lanNameservers:: null,
@@ -129,6 +130,7 @@ local Profile = {
   local fish = mihomo.Group { name: '🐟 漏网之鱼', proxies: [select, auto, mihomo.DIRECT] + regions + [manual] },
 
   mihomo_:: mihomo.Config {
+    apiTlsAddress: vars.apiTlsAddress,
     localProxyPort: vars.localProxyPort,
     domesticRuleSets: ['cn-domain'],
     remoteNameservers: vars.remoteNameservers,
@@ -278,6 +280,7 @@ local Native = Profile {
 
   lanInterfaces:: ['br-lan'],
   useSmart:: true,
+  apiTlsAddress:: ':9443',
   tailnetConfig:: mihomo.Tailnet { advertiseInterfaces: vars.lanInterfaces },
   captureConfig:: mihomo.NativeCapture {
     lanInterfaces: vars.lanInterfaces,

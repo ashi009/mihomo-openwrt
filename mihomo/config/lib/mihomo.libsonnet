@@ -355,6 +355,7 @@ local Config = {
   mode: 'rule',
   logLevel: 'info',
   apiAddress: ':9090',
+  apiTlsAddress: null,
   localProxyPort: null,
   domesticNameservers: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'],
   domesticRuleSets: [],
@@ -471,6 +472,7 @@ local Config = {
     mode: vars.mode,
     'log-level': vars.logLevel,
     'external-controller': vars.apiAddress,
+    'external-controller-tls': vars.apiTlsAddress,
     'mixed-port': vars.localProxyPort,
     'allow-lan': if vars.localProxyPort != null then true else null,
   } + captureGeneral {

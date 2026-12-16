@@ -7,6 +7,10 @@ printf '%s\n' "$pkgs" | grep -Eq '^tailscale\.com/feature/portmapper\.' || {
     echo "native binary is missing Tailscale port mapping support" >&2
     exit 1
 }
+printf '%s\n' "$pkgs" | grep -Eq '^tailscale\.com/feature/acme\.' || {
+    echo "native binary is missing Tailscale ACME cert support" >&2
+    exit 1
+}
 forbidden="gvisor\\.dev/|github\\.com/metacubex/tailscale/|tailscale\\.com/tsnet\\.|tailscale\\.com/wgengine/netstack\\.|${slim_forbidden}"
 if printf '%s\n' "$pkgs" | grep -Eq "$forbidden"; then
     echo "unexpected userspace stack or tailscale package compiled into binary:" >&2

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
@@ -27,6 +28,7 @@ import (
 	"golang.org/x/sys/unix"
 	"tailscale.com/control/controlclient"
 	"tailscale.com/envknob"
+	_ "tailscale.com/feature/acme"
 	_ "tailscale.com/feature/portmapper"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
@@ -159,6 +161,48 @@ func Shutdown() {
 		active.Close()
 		active = nil
 	}
+}
+
+// CertPair returns the PEM-encoded certificate and private key for a Tailscale
+// MagicDNS hostname from the running embedded tailnet backend.
+func CertPair(ctx context.Context, serverName string) (certPEM, keyPEM []byte, err error) {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(serverName), "."))
+	if name == "" {
+		return nil, nil, errors.New("no SNI ServerName")
+	}
+
+	mu.Lock()
+	s := active
+	mu.Unlock()
+	if s == nil || s.backend == nil {
+		return nil, nil, errors.New("tailnet service is not running")
+	}
+	if s.backend.State() != ipn.Running {
+		return nil, nil, errors.New("tailnet backend is not running")
+	}
+
+	if !strings.Contains(name, ".") {
+		if nm := s.backend.NetMapNoPeers(); nm != nil {
+			for _, d := range nm.DNS.CertDomains {
+				d = strings.ToLower(d)
+				if len(d) > len(name)+1 && strings.HasPrefix(d, name) && d[len(name)] == '.' {
+					name = d
+					break
+				}
+			}
+		}
+	}
+
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+	}
+	pair, err := s.backend.GetCertPEM(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pair.CertPEM, pair.KeyPEM, nil
 }
 
 type Service struct {

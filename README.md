@@ -11,7 +11,7 @@
   - 双时间窗口（30m / 8h 半衰期）Beta 可靠性 + EWMA RTT/抖动评分，配合迟滞阈值防抖动与正则节点倍率权重（`cost-regex` / `cost-power`）。
   - 区分节点故障（拨号与首字节读取失败指数退避冷却 `30s`–`300s`，按序故障切换最多 3 个候选）与本地 WAN 抖动（15s 内多节点连败触发群组 Panic Guard）；提供有界 per-host 粘性（256 项 / 15 分钟）并在故障或劣化时自动失效。
   - 状态写入 `cache.db`（`smart_stats`）；首字节回调封装在首次读取完成后即放行底层 `syscall.Conn`，不破坏 `VLESS + XTLS-Vision` 与 `DIRECT` 的 Linux `splice(2)` 零拷贝；同时为 Zashboard 暴露 `/group/weights`、`/group/{name}/weights` 与 `POST /cache/smart/flush`。
-- **内嵌 Tailscale 子网路由（[mihomo/component/tailnet/](mihomo/component/tailnet/)）**：启动时读取系统 hostname 与 `br-lan` 实际 IPv4 前缀推导捕获范围和广播路由，同一份配置可通用于多台路由器；接口不存在或无可用 IPv4 地址时启动失败且不扩大捕获范围。
+- **内嵌 Tailscale 子网路由（[mihomo/component/tailnet/](mihomo/component/tailnet/)）**：启动时读取系统 hostname 与 `br-lan` 实际 IPv4 前缀推导捕获范围和广播路由，同一份配置可通用于多台路由器；接口不存在或无可用 IPv4 地址时启动失败且不扩大捕获范围。启用 `tailnet.enable` 且未显式配置静态 `tls.certificate`/`tls.private-key` 时，`external-controller-tls` 自动使用 Tailscale ACME（`*.ts.net`）证书（原生模板默认监听 `:9443`）。
 - **低内存与闪存保护（[mihomo/rootfs/etc/init.d/mihomo](mihomo/rootfs/etc/init.d/mihomo)）**：二进制从 overlay 直接执行；`cache.db` 通过 `/tmp/mihomo-cache.db` 软链运行并在停服时原子持久化回 `/etc/mihomo/cache.db.persist`；默认注入 `GOMEMLIMIT=128MiB`、`GOGC=50`（可通过 `/etc/mihomo/service.env` 覆盖）；`reload` 先以 `mihomo -t` 校验配置再重启。
 
 ## 安装与迁移
