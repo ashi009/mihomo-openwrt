@@ -340,6 +340,9 @@ local Tun = {
 // and is redirected before destination exclusions. A nil policy is upstream
 // behavior; an enabled policy never captures router-originated traffic.
 local CapturePolicy = {
+  // IPv4/IPv6 DSCP values (1-63) exempted from capture, DNS hijack, and UDP rejection.
+  // []uint16
+  'bypass-dscp': null,
   // []uint32
   'bypass-gids': null,
   // uint32

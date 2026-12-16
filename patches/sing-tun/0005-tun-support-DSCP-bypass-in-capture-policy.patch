@@ -1,0 +1,111 @@
+From e0359213c0e4eb991363ee6a6d9f2f25e9fe24c4 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@gmail.com>
+Date: Wed, 16 Dec 2026 12:07:32 +0800
+Subject: [PATCH] tun: support DSCP bypass in capture policy
+
+Allow LAN devices to opt out of transparent capture, DNS hijack, and UDP rejection via DSCP marks (bypass-dscp), whereas bypass-mark/bypass-gids only apply to router-local sockets.
+---
+ capture_policy.go       |  7 +++++++
+ capture_policy_linux.go | 22 ++++++++++++++++++++++
+ capture_policy_test.go  | 28 ++++++++++++++++++++++++++++
+ 3 files changed, 57 insertions(+)
+ create mode 100644 capture_policy_test.go
+
+diff --git a/capture_policy.go b/capture_policy.go
+index 6736421..31dea97 100644
+--- a/capture_policy.go
++++ b/capture_policy.go
+@@ -28,6 +28,8 @@ type CapturePolicy struct {
+ 	BypassMark                uint32                 `yaml:"bypass-mark" json:"bypass-mark"`
+ 	BypassGIDs                []uint32               `yaml:"bypass-gids" json:"bypass-gids"`
+ 	DNSBypassGIDs             []uint32               `yaml:"dns-bypass-gids" json:"dns-bypass-gids"`
++	// IPv4/IPv6 DSCP values (1-63) exempted from capture, DNS hijack, and UDP rejection.
++	BypassDSCP []uint16 `yaml:"bypass-dscp" json:"bypass-dscp,omitempty"`
+ }
+ 
+ // Port zero matches all UDP destination ports in the prefix.
+@@ -88,5 +90,10 @@ func (p *CapturePolicy) Validate() error {
+ 			}
+ 		}
+ 	}
++	for _, dscp := range p.BypassDSCP {
++		if dscp == 0 || dscp > 63 {
++			return fmt.Errorf("invalid capture-policy bypass-dscp %d (want 1-63)", dscp)
++		}
++	}
+ 	return nil
+ }
+diff --git a/capture_policy_linux.go b/capture_policy_linux.go
+index f9d516d..65287d9 100644
+--- a/capture_policy_linux.go
++++ b/capture_policy_linux.go
+@@ -50,6 +50,22 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
+ 	port := func(n uint16) []expr.Any {
+ 		return []expr.Any{&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(n)}}
+ 	}
++	dscpExpr := func(dscp uint8, ipv6 bool) []expr.Any {
++		if ipv6 {
++			return append(
++				meta(expr.MetaKeyNFPROTO, []byte{byte(nftables.TableFamilyIPv6)}, false),
++				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 0, Len: 2},
++				&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 2, Mask: []byte{0x0f, 0xc0}, Xor: []byte{0x00, 0x00}},
++				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{dscp >> 2, (dscp & 0x03) << 6}},
++			)
++		}
++		return append(
++			meta(expr.MetaKeyNFPROTO, []byte{byte(nftables.TableFamilyIPv4)}, false),
++			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 1, Len: 1},
++			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 1, Mask: []byte{0xfc}, Xor: []byte{0x00}},
++			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{dscp << 2}},
++		)
++	}
+ 	ctEstablished := func() []expr.Any {
+ 		return []expr.Any{
+ 			&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+@@ -112,6 +128,12 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
+ 			}
+ 			add(c, outsideLAN, bypass)
+ 		}
++		for _, dscp := range p.BypassDSCP {
++			add(c, dscpExpr(uint8(dscp), false), bypass)
++			if c == dns {
++				add(c, dscpExpr(uint8(dscp), true), bypass)
++			}
++		}
+ 		// Forward sees the marks written by prerouting, including bypass-mark on
+ 		// ordinary captured UDP. Only ingress classification may trust that mark.
+ 		if c == reject {
+diff --git a/capture_policy_test.go b/capture_policy_test.go
+new file mode 100644
+index 0000000..e5c2289
+--- /dev/null
++++ b/capture_policy_test.go
+@@ -0,0 +1,28 @@
++package tun
++
++import (
++	"net/netip"
++	"testing"
++)
++
++func TestCapturePolicyValidateBypassDSCP(t *testing.T) {
++	base := func(dscp []uint16) *CapturePolicy {
++		return &CapturePolicy{
++			Sources:        []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
++			Ports:          []uint16{80, 443},
++			DNSPort:        1053,
++			BypassMark:     7894,
++			DNSBypassRules: true,
++			BypassDSCP:     dscp,
++		}
++	}
++
++	if err := base([]uint16{4}).Validate(); err != nil {
++		t.Fatalf("expected valid bypass-dscp [4], got %v", err)
++	}
++	for _, invalid := range []uint16{0, 64} {
++		if err := base([]uint16{invalid}).Validate(); err == nil {
++			t.Fatalf("expected error for invalid bypass-dscp %d", invalid)
++		}
++	}
++}
