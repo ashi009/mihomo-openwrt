@@ -1,87 +1,163 @@
 # mihomo-openwrt
 
-面向 OpenWrt 的单进程 Mihomo + Tailscale 原生路由服务，直接基于上游 `MetaCubeX/mihomo` 维护轻量补丁集并内置可靠性加权 `Smart` 策略组。采用内核 `system` TUN（无 gVisor / MIPStack、裁剪未用出站与独立入站监听器），通过两层 Jsonnet 库声明配置，由 procd 管理生命周期，Zashboard 提供运行界面；无需 ShellCrash 或独立 Tailscale / LuCI 应用。
+Single-binary native Mihomo + Tailscale router service for OpenWrt (APK 3), built around upstream [`MetaCubeX/mihomo`](https://github.com/MetaCubeX/mihomo) with small patch series (`patches/`), reliability-weighted `Smart` routing, typed Jsonnet configuration, and `rulekit` intent-driven `.mrs` rule tooling.
 
-## 架构与核心特性
+It runs a kernel `system` TUN (`mihomo0`) without gVisor or MIPStack, managed directly by `procd` and `firewall4` (`nftables`), with [Zashboard](https://github.com/Zephyruso/zashboard) as the router web UI.
 
-- **持久 TUN 与隔离捕获（`sing-tun` + fw4）**：APK 创建持久的 `mihomo0` 接口并配置固定 `mihomo0` / `tailscale0` 防火墙区域（含 masquerade 与 MSS 调整）；捕获与 DNS 重定向仅作用于 LAN 入站（默认 `br-lan`）。服务停止或升级重启期间转发防护与既有规则仍在，DNS 记录按 TTL 自然过期；卸载包时清理包拥有的区域与 TUN。
-- **规则驱动内核 DNS 分流（`dns-bypass-rules` + Capture-Wins）**：原生配置启用 `redir-host` 返回真实 IPv4，LAN 流量先匹配静态地址/UDP 端口例外与可选的 `route-exclude-address-set`（模板 [profile.libsonnet](mihomo/config/template/profile.libsonnet) 默认挂载 `cn-ip`），命中直连域名的应答按 CNAME 链最短 TTL 写入 `@dns4_direct`（否则写入 `@dns4_capture`）实现内核直连绕过。共用 IP 遵循 **Capture-Wins** 语义（同一 IP 只要同时服务代理域名就保持捕获），并在动态切换 `Selector` 策略组时即时清空 Resolver 缓存与 `@dns4_direct`。
-- **DNS 碰撞按需嗅探（`sniffer.sniff-dns-collision`）**：在 `force-dns-mapping: false` 下维护 4096 项反向缓存；仅当多个有效域名在 TTL 内共用同一真实 IP 时，才对配置的 TLS 端口（如 `443`、`8443`）读取 ClientHello SNI 并重写目标域名，零多余探测开销。
-- **原生可靠性加权 `Smart` 组（[mihomo/component/smart/](mihomo/component/smart/)）**：
-  - 双时间窗口（30m / 8h 半衰期）Beta 可靠性 + EWMA RTT/抖动评分，配合迟滞阈值防抖动与正则节点倍率权重（`cost-regex` / `cost-power`）。
-  - 区分节点故障（拨号与首字节读取失败指数退避冷却 `30s`–`300s`，按序故障切换最多 3 个候选）与本地 WAN 抖动（15s 内多节点连败触发群组 Panic Guard）；提供有界 per-host 粘性（256 项 / 15 分钟）并在故障或劣化时自动失效。
-  - 状态写入 `cache.db`（`smart_stats`）；首字节回调封装在首次读取完成后即放行底层 `syscall.Conn`，不破坏 `VLESS + XTLS-Vision` 与 `DIRECT` 的 Linux `splice(2)` 零拷贝；同时为 Zashboard 暴露 `/group/weights`、`/group/{name}/weights` 与 `POST /cache/smart/flush`。
-- **内嵌 Tailscale 子网路由（[mihomo/component/tailnet/](mihomo/component/tailnet/)）**：启动时读取系统 hostname 与 `br-lan` 实际 IPv4 前缀推导捕获范围和广播路由，同一份配置可通用于多台路由器；接口不存在或无可用 IPv4 地址时启动失败且不扩大捕获范围。启用 `tailnet.enable` 且未显式配置静态 `tls.certificate`/`tls.private-key` 时，`external-controller-tls` 自动使用 Tailscale ACME（`*.ts.net`）证书（原生模板默认监听 `:9443`）。
-- **低内存与闪存保护（[mihomo/rootfs/etc/init.d/mihomo](mihomo/rootfs/etc/init.d/mihomo)）**：二进制从 overlay 直接执行；`cache.db` 通过 `/tmp/mihomo-cache.db` 软链运行并在停服时原子持久化回 `/etc/mihomo/cache.db.persist`；默认注入 `GOMEMLIMIT=128MiB`、`GOGC=50`（可通过 `/etc/mihomo/service.env` 覆盖）；`reload` 先以 `mihomo -t` 校验配置再重启。
+## Features
 
-## 安装与迁移
+- **Scoped Kernel Interception (`sing-tun` + `fw4`)**:
+  - Persistent `mihomo0` and dedicated `mihomo0` / `tailscale0` fw4 zones with masquerade and MSS clamping.
+  - LAN-only capture (`br-lan`) with fail-closed `capture_guard` during restarts while established direct TCP/UDP flows continue uninterrupted.
+  - Kernel-level **DSCP bypass** (`bypass-dscp: [4]` enabled by default in `NativeCapture`): any LAN device setting `IP_TOS=0x10` (IPv4) or `IPV6_TCLASS=0x10` (IPv6) bypasses transparent capture, DNS redirection, and foreign UDP rejection without touching routing rules.
+- **Rule-Driven DNS Bypass (`dns-bypass-rules` + Capture-Wins)**:
+  - Runs `redir-host` returning real IPv4 answers and publishes them before delivery to timed nftables sets (`@dns4_direct` / `@dns4_capture`) using minimum CNAME TTLs.
+  - Enforces **Capture-Wins** when direct and proxied domains share CDN IPs, and atomically flushes resolver cache and `@dns4_direct` when dynamic `Selector` choices change.
+- **On-Demand DNS Collision Sniffing (`sniffer.sniff-dns-collision`)**:
+  - Maintains a bounded reverse cache under `force-dns-mapping: false` and reads TLS ClientHello SNI only when multiple domains share an IP within TTL.
+- **Reliability-Weighted `Smart` Group ([`mihomo/component/smart/`](mihomo/component/smart/))**:
+  - Dual-window (30m / 8h) Beta reliability + EWMA RTT/jitter scoring, hysteresis switching, `cost-regex` / `cost-power` weighting, bounded per-host stickiness, and WAN Panic Guard.
+  - Preserves Linux `splice(2)` zero-copy for `DIRECT` and `VLESS + XTLS-Vision`, exposes weight inspection endpoints for Zashboard, and persists stats in `cache.db`.
+- **Embedded Tailscale Subnet Router ([`mihomo/component/tailnet/`](mihomo/component/tailnet/))**:
+  - Auto-discovers hostname and `br-lan` IPv4 prefixes at startup so one router config works across multiple routers, and provisions `*.ts.net` ACME TLS certificates automatically for `external-controller-tls` (`:9443`).
+- **Flash & Low-Memory Protection ([`mihomo/rootfs/etc/init.d/mihomo`](mihomo/rootfs/etc/init.d/mihomo))**:
+  - Executes from overlay, runs `cache.db` via `/tmp/mihomo-cache.db` with atomic persistence back to flash on stop, sets `GOMEMLIMIT=128MiB` and `GOGC=50` (overridable via `/etc/mihomo/service.env`), and validates configs via `mihomo -t` before restarting.
+- **Intent-Driven `.mrs` Rule Pipeline & `rulekit` ([`rules/`](rules/), [`tools/rulekit/`](tools/rulekit/))**:
+  - Compiles compact two-phase `.mrs` sets (`domain` -> `ipcidr` -> `MATCH`) from [`rules/manifest.yaml`](rules/manifest.yaml) with explicit exclusions/allowlists, gates every build against [`rules/assertions.yaml`](rules/assertions.yaml), and ships a Go CLI + React/Tailwind/shadcn Workbench UI for semantic diffing, auditing, and route simulation.
 
-[GitHub Releases](../../releases) 直接分发面向 APK 3（OpenWrt / ImmortalWrt）的 `aarch64_cortex-a53` 与 `mipsel_24kc` `.apk` 包，Release 页面附带 SHA-256 校验值；不提供 opkg/IPK。包定义与生命周期脚本位于 [包构建定义](mihomo/BUILD.bazel)、[APK 打包规则](tools/build_defs/apk/defs.bzl)、[打包脚本](tools/build_defs/apk/mkpkg.sh) 与 [APK hooks](mihomo/apk-hooks.sh)。
+## Quick Start
 
-先将生成的配置放到 `/etc/mihomo/config.yaml`，再安装下载的 APK：
+### 1. Install on OpenWrt (APK 3)
+
+[GitHub Releases](../../releases) publishes unsigned `.apk` packages for `aarch64_cortex-a53` and `mipsel_24kc` alongside SHA-256 checksums (opkg/IPK is not provided).
+
+Place your rendered `config.yaml` at `/etc/mihomo/config.yaml`, then install:
 
 ```sh
 apk add --allow-untrusted /tmp/mihomo-native-*.apk
 ```
 
-当前包未签名。安装会自动注册并启用 procd 服务；存在配置时自动启动。升级会保留原本的启停状态（运行中的重启，主动停止的保持停止），包本身不包含任何私有配置、订阅或身份状态，卸载也不会删除这些数据。
+Package installation registers and enables the `procd` service without bundling private configs or keys, preserves service running state across upgrades, and leaves `/etc/mihomo` user data intact on removal.
 
-从旧服务迁移时，先停止 ShellCrash 与 Tailscale，将需要的规则、订阅和 UI 缓存迁至 `/etc/mihomo`，将原 Tailscale 状态目录移到配置指定的 `state-dir`，移除旧包后安装新 APK 即可沿用既有节点身份。
+### 2. Configure with Jsonnet
 
-## 配置与登录
+Configuration uses three Jsonnet layers so fields never drift from upstream Go structs and public skeletons stay separate from private subscriptions:
 
-配置层由三层 Jsonnet 构成，消除了与上游 Go 结构体的手工漂移，并将通用骨架与私有节点解耦：
+1. **Generated Schema API ([`mihomo/config/lib/api/`](mihomo/config/lib/api/))**: Generated from Go ASTs (`mihomo`, `sing-tun`, `tailnet`) and verified by `*_schema_test`.
+2. **Declarative Prototypes ([`mihomo/config/lib/mihomo.libsonnet`](mihomo/config/lib/mihomo.libsonnet))**: Typed builders (`Config`, `NativeCapture`, `Tailnet`, `SmartGroup`, `DomainSet`, `IpSet`, `FileDomainSet`, `Subscription`, etc.).
+3. **Opinionated Profiles ([`mihomo/config/template/profile.libsonnet`](mihomo/config/template/profile.libsonnet))**: `Profile`, `FlClash`, and `Native` skeletons.
 
-- **生成式 Schema 层（[mihomo/config/lib/api/](mihomo/config/lib/api/)）**：由工具从上游 `mihomo`、`sing-tun` 与 `mihomo/component/tailnet` Go AST 直接生成，受 `*_schema_test` 新鲜度校验约束（变更 Go 配置字段后运行 `bazel run //mihomo/config/lib/api:update`）。
-- **声明式原型库（[mihomo/config/lib/mihomo.libsonnet](mihomo/config/lib/mihomo.libsonnet)）**：提供 `Config`、`NativeCapture`、`Tailnet`、`SmartGroup`、`UrlTestGroup`、`FallbackGroup`、`Subscription` 与 `manifestYaml` 等底层原型（不硬编码具体 rule-set），可在独立仓库中通过 `bazel build` 渲染并经真实 `mihomo -t` 校验。
-- **通用配置模板（[mihomo/config/template/profile.libsonnet](mihomo/config/template/profile.libsonnet)）**：提供实例化后的默认分流规则集、地区与服务策略组及 `Profile` / `FlClash` / `Native` 模板；私有仓库可直接参考入口示例 [example.jsonnet](mihomo/config/example.jsonnet)（`bazel build //mihomo/config:example`），只保留自己的订阅与自建节点并用 Bazel 渲染。
+See [`mihomo/config/example.jsonnet`](mihomo/config/example.jsonnet) (`bazel build //mihomo/config:example`) for a minimal multi-target setup.
 
-新路由器可在本机用版本锁定的官方 `get-authkey`（需联网与 Go/Bazel）直接通过 OAuth 换取一次性、非临时节点的 auth key。OAuth 客户端需具备 `auth_keys` 权限及对应 tags（参见 [Tailscale OAuth 文档](https://tailscale.com/docs/features/oauth-clients)）；凭据仅留在部署机环境变量中：
+#### Prebuilt `.mrs` Rule Distribution
+
+Setting `mrsRulesBaseUrl` in your private Jsonnet config consumes precompiled `.mrs` rule-sets published daily to the [`rules`](../../tree/rules) branch:
+
+```jsonnet
+local Native = profile.Native + Private {
+  mrsRulesBaseUrl:: 'https://cdn.jsdelivr.net/gh/ashi009/mihomo-openwrt@rules',
+};
+```
+
+Setting `mrsRulesDir:: 'ruleset'` instead uses local `.mrs` files from `/etc/mihomo/ruleset/`. When either `.mrs` option is enabled, `Native` switches automatically to pure two-phase `domain` -> `ipcidr` -> `MATCH` routing with full `dns-bypass-rules` evaluation and disables `route-exclude-address-set`.
+
+#### Enroll Tailscale via OAuth
+
+Mint a single-use non-ephemeral auth key locally with the version-pinned helper (credentials remain on your workstation):
 
 ```sh
 (umask 077 && TS_API_CLIENT_ID=YOUR_CLIENT_ID TS_API_CLIENT_SECRET="$(cat /private/path/oauth.secret)" \
   bazel run //mihomo/component/tailnet:get-tailnet-authkey -- -tags=tag:router > secrets/tailnet.key)
 ```
 
-上述命令通过 `umask 077` 仅写出 `0600` 权限的密钥文件。将该文件单独传到路由器 `/etc/mihomo/secrets/tailnet.key`（目录 `0700`、文件 `0600`）并在 Jsonnet 中通过 `authKeyFile='secrets/tailnet.key'` 引用；首次登录并持久化状态后，先清空 Jsonnet 的 `authKeyFile` 并重新生成配置，再删除路由器上的临时 key 文件。
+Copy `secrets/tailnet.key` to `/etc/mihomo/secrets/tailnet.key` (`0700` dir, `0600` file) and reference `authKeyFile: 'secrets/tailnet.key'` for first boot. After enrollment persists in `state-dir`, clear `authKeyFile` and delete the key file.
 
-## 仓库结构与开发
+#### LAN DSCP Bypass
+
+To exempt specific outbound sockets on any LAN host (for P2P NAT traversal or direct diagnostics), mark packets with DSCP 4 (`IP_TOS=0x10` for IPv4 or `IPV6_TCLASS=0x10` for IPv6). Both router `capture_select`, `capture_dns`, and `capture_udp_reject` accept DSCP 4 before capture.
+
+## Rulekit CLI & Workbench
+
+`rulekit` embeds real `mihomo` rule matchers, `tunnel.MatchDomainDirect`, and `ConvertToMrs` so rule builds, audits, simulations, and A/B comparisons match runtime behavior without running on a router:
+
+```sh
+# Build compiled .mrs rule-sets + manifest.json
+bazel run //tools/rulekit/cmd/rulekit -- build \
+  -manifest "$PWD/rules/manifest.yaml" \
+  -out /tmp/rulekit-out
+
+# Audit shadowing, DNS-bypass barriers, and classical providers
+bazel run //tools/rulekit/cmd/rulekit -- audit \
+  -config /path/to/config.yaml \
+  -rules-dir /tmp/rulekit-out
+
+# Verify intent assertions (rules/assertions.yaml)
+bazel run //tools/rulekit/cmd/rulekit -- sim \
+  -config /path/to/config.yaml \
+  -rules-dir /tmp/rulekit-out \
+  -assert "$PWD/rules/assertions.yaml"
+
+# Compare baseline vs candidate routing, DNS bypass, and DNS policy
+bazel run //tools/rulekit/cmd/rulekit -- diff \
+  -a /path/to/baseline.yaml \
+  -b /path/to/candidate.yaml \
+  -rules-dir /tmp/rulekit-out
+
+# Launch local Workbench UI (http://127.0.0.1:8787/)
+(cd tools/rulekit/web && pnpm install && pnpm build)
+bazel run //tools/rulekit/cmd/rulekit -- serve \
+  -a /path/to/baseline.yaml \
+  -b /path/to/candidate.yaml \
+  -rules-dir /tmp/rulekit-out \
+  -manifest "$PWD/rules/manifest.yaml" \
+  -assertions "$PWD/rules/assertions.yaml" \
+  -static "$PWD/tools/rulekit/web/dist"
+```
+
+## Repository Structure & Development
 
 ```text
 mihomo/
-├── BUILD.bazel      统一二进制、APK、多架构输出与发版入口
-├── component/       一等核心模块（native 生命周期、Smart 策略组、Tailnet 后端）
-├── config/          Jsonnet Schema 生成器、lib/、template/ 与简化示例 example.jsonnet
-├── rootfs/          procd init、fw4 防火墙规则与升级保留文件树
-└── tests/           特征裁剪与 Linux Docker 端到端集成测试
-patches/             按上游仓库分目录管理的 git format-patch 补丁序列
-scripts/             上游追踪与构建状态脚本
+├── BUILD.bazel      Binary, APK packaging, cross-compile, and release entrypoints
+├── component/       First-class modules (native lifecycle, Smart group, Tailnet)
+├── config/          Go-backed Jsonnet schema generator, lib/, template/, example.jsonnet
+├── rootfs/          procd init script, firewall script, and sysupgrade conffiles
+└── tests/           Trimming checks and Linux Docker netns integration tests
+patches/             git format-patch queues grouped by upstream dependency
+rules/               Declarative .mrs build manifest and intent assertions
+scripts/             Upstream tracking helper
 tools/
-├── build_defs/      APK 打包与 GitHub Release 发布规则
-└── platforms/       cross-compile 平台约束（含 mipsle_softfloat）
+├── build_defs/      APK packaging and GitHub Release Bazel rules
+├── platforms/       Cross-compilation platform definitions (incl. mipsel softfloat)
+└── rulekit/         Deterministic Go rule engine + Vite/React/Tailwind Workbench
 ```
 
-上游源码版本、修订号、补丁应用顺序以及编译/分析配置全部单一权威地声明在 [MODULE.bazel](MODULE.bazel) 与 [mihomo/tags.bzl](mihomo/tags.bzl) 中；每个补丁的设计意图与上游追踪保留在各自 `.patch` 文件头（所有补丁均通过 `git format-patch --no-numbered --no-signature` 生成，禁止手改 `.patch`）。
+Upstream pins, patch ordering, and build tags live in [`MODULE.bazel`](MODULE.bazel) and [`mihomo/tags.bzl`](mihomo/tags.bzl). All patches under [`patches/`](patches/) are generated via `git format-patch --no-numbered --no-signature` (never hand-edited).
 
-常用构建与测试命令（[BUILD.bazel](BUILD.bazel)）：
+Common Bazel commands:
 
 ```sh
-# 交叉编译内核二进制
+# Cross-compile mihomo binaries
 bazel build --config=linux_arm64 //mihomo
 bazel build --config=linux_mipsel //mihomo
 
-# 构建发行版双架构 OpenWrt APK（需 Linux 主机 / CI）
+# Build release APKs (Linux host / CI)
 bazel build --config=release //mihomo:apks
 
-# 运行测试（含 Go nogo 静态分析、Schema diff 测试、smart_test 与裁剪检查）
+# Run host tests (nogo static analysis, schema freshness, smart_test, rulekit_test, trimming)
 bazel test //...
 
-# 在开启竞态检测下运行关键测试
+# Run race-enabled core tests
 bazel test --config=race \
   //mihomo/component/smart:smart_test \
   @com_github_metacubex_mihomo//dns:dns_test \
   @com_github_metacubex_mihomo//tunnel:tunnel_test \
   @com_tailscale//net/dnscache:dnscache_test
+
+# Regenerate Jsonnet schema bindings after Go config struct edits
+bazel run //mihomo/config/lib/api:update
 ```
 
-升级 [MODULE.bazel](MODULE.bazel) 中的上游版本时，配合 [deps.go](deps.go) 将 `github.com/metacubex/mihomo` 临时 `replace` 到 Bazel 拉取并打好补丁的目录执行 `go mod tidy` 以刷新 [go.mod](go.mod) 与 [go.sum](go.sum)。[上游更新 workflow](.github/workflows/upstream.yml) 仅按需手动触发，生成带 changelog 的草稿 PR；[Native CI](.github/workflows/native.yml) 在 Linux ARM64 上执行全量测试与 APK 验证，并在合入 `main` 时自动发布双架构 Release。
+## License
+
+This project is licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).
