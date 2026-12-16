@@ -46,6 +46,7 @@ mihomo.finalize(configApi.Config {
       'bypass-mark': 7894,
       'bypass-gids': [7890],
       'dns-bypass-gids': [453, 7890],
+      'bypass-dscp': [4],
     },
   },
   dns: configApi.DNS {

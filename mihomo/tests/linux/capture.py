@@ -109,9 +109,13 @@ if len(sys.argv)>1 and sys.argv[1]=='connect':
     sys.exit()
 
 if len(sys.argv)>1 and sys.argv[1] in ['probe','flow','probe-refusal']:
-    _,_,host,port,udp,source=sys.argv
+    _,_,host,port,udp,source=sys.argv[:6]
+    dscp=int(sys.argv[6]) if len(sys.argv)>6 else 0
     s=socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET,socket.SOCK_DGRAM if udp=='1' else socket.SOCK_STREAM)
     s.settimeout(.6)
+    if dscp:
+        if ':' in host:s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_TCLASS,dscp<<2)
+        else:s.setsockopt(socket.IPPROTO_IP,socket.IP_TOS,dscp<<2)
     if source!='-':s.bind((source,0))
     s.connect((host,int(port))) if udp=='1' else None
     def probe():
@@ -140,8 +144,8 @@ if len(sys.argv)>1 and sys.argv[1]=='dns':
 
 def ip(*args):return run('ip',*args)
 def ns(name,*args):return run('ip','netns','exec',name,*args)
-def check(label,host,port,udp=False,expected='blocked',source='-',namespace='client'):
-    args=['python3',__file__,'probe-refusal' if expected=='refused' else 'probe',host,str(port),'1' if udp else '0',source]
+def check(label,host,port,udp=False,expected='blocked',source='-',namespace='client',dscp=0):
+    args=['python3',__file__,'probe-refusal' if expected=='refused' else 'probe',host,str(port),'1' if udp else '0',source,str(dscp)]
     got=(ns(namespace,*args) if namespace else run(*args)).strip()
     assert got==expected,(label,host,port,udp,got,expected)
     print('PASS',label,host,port,'udp' if udp else 'tcp',flush=True)
@@ -371,6 +375,11 @@ try:
     check('fake UDP captured','28.1.1.1',18081,True)
     for port in [443,8443]:check('fake QUIC bypass','28.1.1.1',port,True,'echo')
     for udp in [False,True]:check('private bypass','192.168.70.2',80,udp,'echo')
+    check('DSCP 4 TCP bypass','198.51.100.2',80,expected='echo',dscp=4)
+    check('DSCP 4 UDP bypass','198.51.100.2',80,True,'echo',dscp=4)
+    check('DSCP 4 bypasses rejected UDP','198.51.100.2',8080,True,'echo',dscp=4)
+    check('DSCP 4 IPv4 DNS bypass','198.51.100.2',53,True,'echo',dscp=4)
+    check('DSCP 4 IPv6 DNS bypass','fd77::2',53,True,'echo',dscp=4)
     check('out of scope source','198.51.100.2',80,expected='echo',source='10.67.0.2')
     check('router output bypass','198.51.100.2',80,expected='echo',namespace=None)
     check('IPv6 bypass','fd77::2',80,expected='echo')

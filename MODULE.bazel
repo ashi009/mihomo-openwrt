@@ -126,6 +126,7 @@ go_deps.module_override(
         "//patches:sing-tun/0002-tun-defer-fw4-permissions-to-APK-script-managed-zone.patch",
         "//patches:sing-tun/0003-tun-retain-the-OpenWrt-capture-guard-across-service-.patch",
         "//patches:sing-tun/0004-tun-add-native-capture-policy-DNS-sets-and-slim-MIPS.patch",
+        "//patches:sing-tun/0005-tun-support-DSCP-bypass-in-capture-policy.patch",
     ],
     path = "github.com/metacubex/sing-tun",
 )
