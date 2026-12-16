@@ -275,6 +275,7 @@ local NativeCapture = {
   dnsPort: 1053,
   logLevel: 'warning',
   routeExcludeSets: [],
+  bypassDscp: [4],
 
   local capturePolicy = configApi.CapturePolicy {
     'firewall4-managed': true,
@@ -292,6 +293,7 @@ local NativeCapture = {
     'bypass-mark': 7894,
     'bypass-gids': [7890],
     'dns-bypass-gids': [453, 7890],
+    'bypass-dscp': if std.length(vars.bypassDscp) > 0 then vars.bypassDscp else null,
   },
 
   mihomo_:: configApi.Config {
