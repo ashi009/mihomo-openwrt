@@ -4,5 +4,5 @@ go_binary(
     name = "rulekit",
     srcs = ["main.go"],
     visibility = ["//visibility:public"],
-    deps = ["//tools/rulekit"],
+    deps = ["//mihomo/config/tools/rulekit"],
 )

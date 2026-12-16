@@ -2,6 +2,6 @@
 .*
 /bazel-*
 __pycache__/
-tools/rulekit/web/node_modules/
-tools/rulekit/web/dist/
+mihomo/config/tools/rulekit/web/node_modules/
+mihomo/config/tools/rulekit/web/dist/
 *.tsbuildinfo

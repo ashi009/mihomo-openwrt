@@ -17,7 +17,7 @@ export function IntentView({ assertions, manifest, onSimulateHost }: IntentViewP
       <section className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-[15px] font-semibold text-[var(--foreground)]">
-            意图断言校验 (rules/assertions.yaml)
+            意图断言校验 (mihomo/config/rules/assertions.yaml)
           </h2>
           <span
             className="text-[13px] font-semibold tabular-nums"
@@ -97,7 +97,7 @@ export function IntentView({ assertions, manifest, onSimulateHost }: IntentViewP
         <section className="space-y-2">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-[15px] font-semibold text-[var(--foreground)]">
-              编译产物与意图清单 (rules/manifest.yaml)
+              编译产物与意图清单 (mihomo/config/rules/manifest.yaml)
             </h2>
             {manifest.generated_at && (
               <span className="font-mono text-[12px] text-[var(--muted-foreground)]">

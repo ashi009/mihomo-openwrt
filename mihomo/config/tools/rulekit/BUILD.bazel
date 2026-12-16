@@ -11,7 +11,7 @@ go_library(
         "serve.go",
         "sim.go",
     ],
-    importpath = "github.com/ashi009/mihomo-openwrt/tools/rulekit",
+    importpath = "github.com/ashi009/mihomo-openwrt/mihomo/config/tools/rulekit",
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_metacubex_mihomo//adapter/outboundgroup",

@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ashi009/mihomo-openwrt/tools/rulekit"
+	"github.com/ashi009/mihomo-openwrt/mihomo/config/tools/rulekit"
 )
 
 type stringListFlag []string
@@ -548,7 +548,7 @@ func runServe(args []string) int {
 	rulesDir := fs.String("rules-dir", "", "directory containing compiled .mrs files and manifest.json")
 	manifestPath := fs.String("manifest", "", "optional rule manifest YAML")
 	assertionsPath := fs.String("assertions", "", "optional intent assertions YAML")
-	staticDir := fs.String("static", "", "optional static web UI directory (e.g. tools/rulekit/web/dist)")
+	staticDir := fs.String("static", "", "optional static web UI directory (e.g. mihomo/config/tools/rulekit/web/dist)")
 	addr := fs.String("addr", "127.0.0.1:8787", "listen address")
 	maxSamples := fs.Int("max-samples", 100, "max samples per diff/audit bucket")
 	_ = fs.Parse(args)

@@ -22,8 +22,8 @@ It runs a kernel `system` TUN (`mihomo0`) without gVisor or MIPStack, managed di
   - Auto-discovers hostname and `br-lan` IPv4 prefixes at startup so one router config works across multiple routers, and provisions `*.ts.net` ACME TLS certificates automatically for `external-controller-tls` (`:9443`).
 - **Flash & Low-Memory Protection ([`mihomo/rootfs/etc/init.d/mihomo`](mihomo/rootfs/etc/init.d/mihomo))**:
   - Executes from overlay, runs `cache.db` via `/tmp/mihomo-cache.db` with atomic persistence back to flash on stop, sets `GOMEMLIMIT=128MiB` and `GOGC=50` (overridable via `/etc/mihomo/service.env`), and validates configs via `mihomo -t` before restarting.
-- **Intent-Driven `.mrs` Rule Pipeline & `rulekit` ([`rules/`](rules/), [`tools/rulekit/`](tools/rulekit/))**:
-  - Compiles compact two-phase `.mrs` sets (`domain` -> `ipcidr` -> `MATCH`) from [`rules/manifest.yaml`](rules/manifest.yaml) with explicit exclusions/allowlists, gates every build against [`rules/assertions.yaml`](rules/assertions.yaml), and ships a Go CLI + React/Tailwind/shadcn Workbench UI for semantic diffing, auditing, and route simulation.
+- **Intent-Driven `.mrs` Rule Pipeline & `rulekit` ([`mihomo/config/rules/`](mihomo/config/rules/), [`mihomo/config/tools/rulekit/`](mihomo/config/tools/rulekit/))**:
+  - Compiles compact two-phase `.mrs` sets (`domain` -> `ipcidr` -> `MATCH`) from [`mihomo/config/rules/manifest.yaml`](mihomo/config/rules/manifest.yaml) with explicit exclusions/allowlists, gates every build against [`mihomo/config/rules/assertions.yaml`](mihomo/config/rules/assertions.yaml), and ships a Go CLI + React/Tailwind/shadcn Workbench UI for semantic diffing, auditing, and route simulation.
 
 ## Quick Start
 
@@ -82,36 +82,36 @@ To exempt specific outbound sockets on any LAN host (for P2P NAT traversal or di
 
 ```sh
 # Build compiled .mrs rule-sets + manifest.json
-bazel run //tools/rulekit/cmd/rulekit -- build \
-  -manifest "$PWD/rules/manifest.yaml" \
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- build \
+  -manifest "$PWD/mihomo/config/rules/manifest.yaml" \
   -out /tmp/rulekit-out
 
 # Audit shadowing, DNS-bypass barriers, and classical providers
-bazel run //tools/rulekit/cmd/rulekit -- audit \
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- audit \
   -config /path/to/config.yaml \
   -rules-dir /tmp/rulekit-out
 
-# Verify intent assertions (rules/assertions.yaml)
-bazel run //tools/rulekit/cmd/rulekit -- sim \
+# Verify intent assertions (mihomo/config/rules/assertions.yaml)
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- sim \
   -config /path/to/config.yaml \
   -rules-dir /tmp/rulekit-out \
-  -assert "$PWD/rules/assertions.yaml"
+  -assert "$PWD/mihomo/config/rules/assertions.yaml"
 
 # Compare baseline vs candidate routing, DNS bypass, and DNS policy
-bazel run //tools/rulekit/cmd/rulekit -- diff \
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- diff \
   -a /path/to/baseline.yaml \
   -b /path/to/candidate.yaml \
   -rules-dir /tmp/rulekit-out
 
 # Launch local Workbench UI (http://127.0.0.1:8787/)
-(cd tools/rulekit/web && pnpm install && pnpm build)
-bazel run //tools/rulekit/cmd/rulekit -- serve \
+(cd mihomo/config/tools/rulekit/web && pnpm install && pnpm build)
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- serve \
   -a /path/to/baseline.yaml \
   -b /path/to/candidate.yaml \
   -rules-dir /tmp/rulekit-out \
-  -manifest "$PWD/rules/manifest.yaml" \
-  -assertions "$PWD/rules/assertions.yaml" \
-  -static "$PWD/tools/rulekit/web/dist"
+  -manifest "$PWD/mihomo/config/rules/manifest.yaml" \
+  -assertions "$PWD/mihomo/config/rules/assertions.yaml" \
+  -static "$PWD/mihomo/config/tools/rulekit/web/dist"
 ```
 
 ## Repository Structure & Development
@@ -120,16 +120,14 @@ bazel run //tools/rulekit/cmd/rulekit -- serve \
 mihomo/
 ├── BUILD.bazel      Binary, APK packaging, cross-compile, and release entrypoints
 ├── component/       First-class modules (native lifecycle, Smart group, Tailnet)
-├── config/          Go-backed Jsonnet schema generator, lib/, template/, example.jsonnet
+├── config/          Jsonnet schema generator (tools/genapi), lib/, template/, rules/, tools/rulekit
 ├── rootfs/          procd init script, firewall script, and sysupgrade conffiles
 └── tests/           Trimming checks and Linux Docker netns integration tests
 patches/             git format-patch queues grouped by upstream dependency
-rules/               Declarative .mrs build manifest and intent assertions
 scripts/             Upstream tracking helper
 tools/
 ├── build_defs/      APK packaging and GitHub Release Bazel rules
-├── platforms/       Cross-compilation platform definitions (incl. mipsel softfloat)
-└── rulekit/         Deterministic Go rule engine + Vite/React/Tailwind Workbench
+└── platforms/       Cross-compilation platform definitions (incl. mipsel softfloat)
 ```
 
 Upstream pins, patch ordering, and build tags live in [`MODULE.bazel`](MODULE.bazel) and [`mihomo/tags.bzl`](mihomo/tags.bzl). All patches under [`patches/`](patches/) are generated via `git format-patch --no-numbered --no-signature` (never hand-edited).

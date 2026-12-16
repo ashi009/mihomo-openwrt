@@ -4,7 +4,7 @@ load("@rules_go//go:def.bzl", "TOOLS_NOGO", "nogo")
 # gazelle:prefix github.com/ashi009/mihomo-openwrt
 # gazelle:exclude generated
 # gazelle:exclude experiments
-# gazelle:exclude tools/rulekit/web
+# gazelle:exclude mihomo/config/tools/rulekit/web
 
 exports_files([
     "MODULE.bazel",

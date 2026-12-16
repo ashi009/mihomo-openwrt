@@ -6,8 +6,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'rules/**'
-      - 'tools/rulekit/**'
+      - 'mihomo/config/rules/**'
+      - 'mihomo/config/tools/rulekit/**'
       - '.github/workflows/rules.yml'
   workflow_dispatch:
 
@@ -30,14 +30,14 @@ jobs:
           repository-cache: true
       - name: Build rulekit and render template config
         run: |
-          bazel test //tools/rulekit/...
-          bazel build //tools/rulekit/cmd/rulekit //mihomo/config:example
+          bazel test //mihomo/config/tools/rulekit/...
+          bazel build //mihomo/config/tools/rulekit/cmd/rulekit //mihomo/config:example
       - name: Build, audit, and assert .mrs rule-sets
         run: |
-          RULEKIT=bazel-bin/tools/rulekit/cmd/rulekit/rulekit_/rulekit
-          "$RULEKIT" build -manifest rules/manifest.yaml -cache /tmp/rulekit-cache -out dist/rules
+          RULEKIT=bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit
+          "$RULEKIT" build -manifest mihomo/config/rules/manifest.yaml -cache /tmp/rulekit-cache -out dist/rules
           "$RULEKIT" audit -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules
-          "$RULEKIT" sim -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules -assert rules/assertions.yaml
+          "$RULEKIT" sim -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules -assert mihomo/config/rules/assertions.yaml
       - name: Publish rules branch
         run: |
           set -euo pipefail
