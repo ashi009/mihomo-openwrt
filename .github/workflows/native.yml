@@ -48,6 +48,7 @@ jobs:
           name: openwrt-apks-${{ github.run_id }}-${{ github.run_attempt }}
           path: bazel-bin/mihomo/apks/mihomo-native-*.apk
           if-no-files-found: error
+          retention-days: 3
       - name: Publish GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

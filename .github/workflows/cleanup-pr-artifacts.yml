@@ -1,0 +1,38 @@
+name: cleanup PR artifacts
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete PR workflow artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          run_ids=$(
+            gh api --paginate "repos/$REPO/actions/workflows/native.yml/runs?event=pull_request&per_page=100" |
+              jq -r --arg pr "$PR_NUMBER" --arg sha "$HEAD_SHA" \
+                '.workflow_runs[] | select(((.pull_requests // []) | any(.number == ($pr | tonumber))) or .head_sha == $sha) | .id' |
+              sort -u
+          )
+          for run_id in $run_ids; do
+            artifact_ids=$(
+              gh api --paginate "repos/$REPO/actions/runs/$run_id/artifacts" \
+                --jq '.artifacts[] | select(.expired == false) | .id'
+            )
+            for artifact_id in $artifact_ids; do
+              gh api -X DELETE "repos/$REPO/actions/artifacts/$artifact_id" >/dev/null
+              echo "Deleted artifact $artifact_id from run $run_id"
+            done
+          done
