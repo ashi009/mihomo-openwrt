@@ -22,6 +22,7 @@ type ServerOptions struct {
 	AssertionsPath string
 	StaticDir      string
 	MaxSamples     int
+	Offline        bool
 }
 
 // ConfigSummary describes non-secret metadata for a loaded configuration.
@@ -122,6 +123,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			ConfigPath: opts.ConfigA,
 			CacheDir:   opts.CacheDir,
 			RulesDir:   opts.RulesDir,
+			Offline:    opts.Offline,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("load ConfigA: %w", err)
@@ -132,6 +134,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		ConfigPath: opts.ConfigB,
 		CacheDir:   opts.CacheDir,
 		RulesDir:   opts.RulesDir,
+		Offline:    opts.Offline,
 	})
 	if err != nil {
 		if snapA != nil {
@@ -201,6 +204,16 @@ func (s *Server) Close() error {
 // Overview returns the precomputed audit, diff, manifest, and assertion overview.
 func (s *Server) Overview() OverviewResponse {
 	return s.overview
+}
+
+// Audit returns the audit report for the candidate configuration.
+func (s *Server) Audit() AuditReport {
+	return s.overview.AuditB
+}
+
+// Diff returns the semantic diff report between baseline and candidate, or nil when no baseline was loaded.
+func (s *Server) Diff() *DiffReport {
+	return s.overview.Diff
 }
 
 // Sim evaluates one query against the candidate snapshot and optional baseline snapshot.

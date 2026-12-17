@@ -2,20 +2,22 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/ashi009/mihomo-openwrt/mihomo/config/tools/rulekit"
 	"github.com/spf13/cobra"
 )
 
-func newAuditCmd() *cobra.Command {
-	c := &auditCmd{
+func newCheckCmd() *cobra.Command {
+	c := &checkCmd{
 		cacheDir:   defaultCacheDir(),
 		maxSamples: 20,
+		strict:     true,
 	}
 	cmd := &cobra.Command{
-		Use:   "audit",
-		Short: "Check cross-target shadowing, DNS-bypass barriers, and non-.mrs providers",
+		Use:   "check",
+		Short: "Audit rules and verify intent assertions against a mihomo config",
 		Args:  cobra.NoArgs,
 		RunE:  c.run,
 	}
@@ -24,26 +26,39 @@ func newAuditCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("config")
 	flags.StringVar(&c.cacheDir, "cache", c.cacheDir, "cache directory for remote rule-providers")
 	flags.StringVar(&c.rulesDir, "rules-dir", "", "optional directory containing local .mrs files")
-	flags.IntVar(&c.maxSamples, "max-samples", c.maxSamples, "max samples per finding")
-	flags.BoolVar(&c.strict, "strict", false, "exit non-zero if shadowing, DNS-bypass barriers, or classical providers are found")
+	flags.StringVar(&c.assertPath, "assert", "", "optional YAML assertion file")
+	flags.IntVar(&c.maxSamples, "max-samples", c.maxSamples, "max samples per audit finding")
+	flags.BoolVar(&c.strict, "strict", c.strict, "exit non-zero if shadowing, DNS-bypass barriers, or non-.mrs providers are found")
+	flags.BoolVar(&c.offline, "offline", false, "require remote rule-providers to already exist in cache")
 	flags.BoolVar(&c.asJSON, "json", false, "output JSON")
 	return cmd
 }
 
-type auditCmd struct {
+type checkCmd struct {
 	cfgPath    string
 	cacheDir   string
 	rulesDir   string
+	assertPath string
 	maxSamples int
 	strict     bool
+	offline    bool
 	asJSON     bool
 }
 
-func (c *auditCmd) run(cmd *cobra.Command, _ []string) error {
+type checkAssertionsOutput struct {
+	Total    int                        `json:"total"`
+	Passed   int                        `json:"passed"`
+	Failed   int                        `json:"failed"`
+	Failures []rulekit.AssertionFailure `json:"failures,omitempty"`
+}
+
+func (c *checkCmd) run(cmd *cobra.Command, _ []string) error {
 	snap, err := rulekit.LoadWithOptions(rulekit.LoadOptions{
+		Context:    cmd.Context(),
 		ConfigPath: c.cfgPath,
 		CacheDir:   c.cacheDir,
 		RulesDir:   c.rulesDir,
+		Offline:    c.offline,
 	})
 	if err != nil {
 		return err
@@ -51,13 +66,39 @@ func (c *auditCmd) run(cmd *cobra.Command, _ []string) error {
 	defer func() { _ = snap.Close() }()
 
 	report := rulekit.Audit(snap, rulekit.AuditOptions{MaxSamples: c.maxSamples})
-	hasViolations := report.Summary.ShadowingPairs > 0 || report.Summary.DNSBypassBlocked > 0 || report.Summary.NonMRSProviders > 0
+	hasAuditViolations := report.Summary.ShadowingPairs > 0 || report.Summary.DNSBypassBlocked > 0 || report.Summary.NonMRSProviders > 0
+
+	var assertOut *checkAssertionsOutput
+	if c.assertPath != "" {
+		buf, err := os.ReadFile(c.assertPath)
+		if err != nil {
+			return fmt.Errorf("read assertions: %w", err)
+		}
+		cases, err := rulekit.ParseAssertions(buf)
+		if err != nil {
+			return fmt.Errorf("parse assertions: %w", err)
+		}
+		failures := rulekit.Verify(snap, cases)
+		assertOut = &checkAssertionsOutput{
+			Total:    len(cases),
+			Passed:   len(cases) - len(failures),
+			Failed:   len(failures),
+			Failures: failures,
+		}
+	}
+
 	out := cmd.OutOrStdout()
 	if c.asJSON {
-		if err := writeJSON(out, report); err != nil {
+		if err := writeJSON(out, struct {
+			Audit      rulekit.AuditReport    `json:"audit"`
+			Assertions *checkAssertionsOutput `json:"assertions,omitempty"`
+		}{
+			Audit:      report,
+			Assertions: assertOut,
+		}); err != nil {
 			return err
 		}
-		if c.strict && hasViolations {
+		if (c.strict && hasAuditViolations) || (assertOut != nil && assertOut.Failed > 0) {
 			return errQuietFail
 		}
 		return nil
@@ -97,7 +138,17 @@ func (c *auditCmd) run(cmd *cobra.Command, _ []string) error {
 			_, _ = fmt.Fprintf(out, "    unsupported samples: %s\n", strings.Join(p.UnsupportedSamples, "; "))
 		}
 	}
-	if c.strict && hasViolations {
+
+	if assertOut != nil {
+		_, _ = fmt.Fprintf(out, "\nAssertions: %d total, %d passed, %d failed\n",
+			assertOut.Total, assertOut.Passed, assertOut.Failed)
+		for _, f := range assertOut.Failures {
+			_, _ = fmt.Fprintf(out, "  FAIL %-24s (%s) %s: want %q, got %q\n",
+				f.Name, f.Host, f.Field, f.Want, f.Got)
+		}
+	}
+
+	if (c.strict && hasAuditViolations) || (assertOut != nil && assertOut.Failed > 0) {
 		return errQuietFail
 	}
 	return nil

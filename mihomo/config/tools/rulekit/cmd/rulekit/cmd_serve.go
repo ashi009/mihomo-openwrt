@@ -36,6 +36,7 @@ func newServeCmd() *cobra.Command {
 	flags.StringVar(&c.staticDir, "static", "", "optional static web UI directory (e.g. mihomo/config/tools/rulekit/web/dist)")
 	flags.StringVar(&c.addr, "addr", c.addr, "listen address")
 	flags.IntVar(&c.maxSamples, "max-samples", c.maxSamples, "max samples per diff/audit bucket")
+	flags.BoolVar(&c.offline, "offline", false, "require remote rule-providers to already exist in cache")
 	return cmd
 }
 
@@ -49,6 +50,7 @@ type serveCmd struct {
 	staticDir      string
 	addr           string
 	maxSamples     int
+	offline        bool
 }
 
 func (c *serveCmd) run(cmd *cobra.Command, _ []string) error {
@@ -61,6 +63,7 @@ func (c *serveCmd) run(cmd *cobra.Command, _ []string) error {
 		AssertionsPath: c.assertionsPath,
 		StaticDir:      c.staticDir,
 		MaxSamples:     c.maxSamples,
+		Offline:        c.offline,
 	})
 	if err != nil {
 		return err

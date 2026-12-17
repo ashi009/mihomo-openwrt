@@ -18,23 +18,20 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// PackInput defines one input rule file and its optional format override.
-type PackInput struct {
+type packInput struct {
 	Path   string
 	Format string // "auto", "classical", "domain", "ipcidr", "mrs"
 }
 
-// PackOptions configures rule optimization and .mrs compilation.
-type PackOptions struct {
-	Inputs       []PackInput
+type packOptions struct {
+	Inputs       []packInput
 	ExcludePaths []string
 	DomainOut    string
 	IPOut        string
 	MaxSamples   int
 }
 
-// PackResult summarizes compiled .mrs counts and dropped non-MRS entries.
-type PackResult struct {
+type packResult struct {
 	InputEntries   int            `json:"input_entries"`
 	DomainCount    int            `json:"domain_count"`
 	DomainPruned   int            `json:"domain_pruned"`
@@ -52,13 +49,12 @@ type parsedPackSet struct {
 	droppedSamples []string
 }
 
-// Pack optimizes, deduplicates, and compiles input rules into mihomo .mrs binaries.
-func Pack(opts PackOptions) (PackResult, error) {
+func pack(opts packOptions) (packResult, error) {
 	if len(opts.Inputs) == 0 {
-		return PackResult{}, errors.New("at least one input file is required")
+		return packResult{}, errors.New("at least one input file is required")
 	}
 	if opts.DomainOut == "" && opts.IPOut == "" {
-		return PackResult{}, errors.New("at least one of -domain-out or -ip-out is required")
+		return packResult{}, errors.New("at least one of --domain-out or --ip-out is required")
 	}
 	if opts.MaxSamples <= 0 {
 		opts.MaxSamples = 20
@@ -69,7 +65,7 @@ func Pack(opts PackOptions) (PackResult, error) {
 	}
 	for _, in := range opts.Inputs {
 		if err := readPackInput(in, &collected, opts.MaxSamples); err != nil {
-			return PackResult{}, fmt.Errorf("%s: %w", in.Path, err)
+			return packResult{}, fmt.Errorf("%s: %w", in.Path, err)
 		}
 	}
 
@@ -78,8 +74,8 @@ func Pack(opts PackOptions) (PackResult, error) {
 	if len(opts.ExcludePaths) > 0 {
 		ex := parsedPackSet{droppedCounts: make(map[string]int)}
 		for _, p := range opts.ExcludePaths {
-			if err := readPackInput(PackInput{Path: p, Format: "auto"}, &ex, opts.MaxSamples); err != nil {
-				return PackResult{}, fmt.Errorf("exclude %s: %w", p, err)
+			if err := readPackInput(packInput{Path: p, Format: "auto"}, &ex, opts.MaxSamples); err != nil {
+				return packResult{}, fmt.Errorf("exclude %s: %w", p, err)
 			}
 		}
 		if len(ex.domains) > 0 {
@@ -117,7 +113,7 @@ func Pack(opts PackOptions) (PackResult, error) {
 		}
 	}
 	if err := ipSet.Merge(); err != nil {
-		return PackResult{}, fmt.Errorf("merge ipcidrs: %w", err)
+		return packResult{}, fmt.Errorf("merge ipcidrs: %w", err)
 	}
 	var mergedIPs []string
 	ipSet.Foreach(func(p netip.Prefix) bool {
@@ -127,22 +123,22 @@ func Pack(opts PackOptions) (PackResult, error) {
 
 	if opts.DomainOut != "" {
 		if len(prunedDomains) == 0 {
-			return PackResult{}, errors.New("no domain entries remain to write domain .mrs")
+			return packResult{}, errors.New("no domain entries remain to write domain .mrs")
 		}
 		if err := writeMrsFile(opts.DomainOut, prunedDomains, P.Domain); err != nil {
-			return PackResult{}, fmt.Errorf("write %s: %w", opts.DomainOut, err)
+			return packResult{}, fmt.Errorf("write %s: %w", opts.DomainOut, err)
 		}
 	}
 	if opts.IPOut != "" {
 		if len(mergedIPs) == 0 {
-			return PackResult{}, errors.New("no ipcidr entries remain to write ip .mrs")
+			return packResult{}, errors.New("no ipcidr entries remain to write ip .mrs")
 		}
 		if err := writeMrsFile(opts.IPOut, mergedIPs, P.IPCIDR); err != nil {
-			return PackResult{}, fmt.Errorf("write %s: %w", opts.IPOut, err)
+			return packResult{}, fmt.Errorf("write %s: %w", opts.IPOut, err)
 		}
 	}
 
-	res := PackResult{
+	res := packResult{
 		InputEntries:   collected.totalEntries,
 		DomainCount:    len(prunedDomains),
 		DomainPruned:   len(filteredDomains) - len(prunedDomains),
@@ -168,7 +164,7 @@ func writeMrsFile(outPath string, lines []string, behavior P.RuleBehavior) error
 	return writeFileAtomic(outPath, mrsBuf.Bytes())
 }
 
-func readPackInput(in PackInput, out *parsedPackSet, maxSamples int) error {
+func readPackInput(in packInput, out *parsedPackSet, maxSamples int) error {
 	buf, err := os.ReadFile(in.Path)
 	if err != nil {
 		return err

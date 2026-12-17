@@ -29,19 +29,16 @@ func main() {
 func newRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "rulekit",
-		Short:         "Deterministic auditing, simulation, diffing, and .mrs compilation for mihomo rules",
+		Short:         "Mihomo config harness for .mrs compilation, checking, diffing, and interactive serving",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE:          helpAndFail,
 	}
 	cmd.SetOut(os.Stdout)
 	cmd.AddCommand(
-		newFetchCmd(),
-		newSimCmd(),
-		newAuditCmd(),
-		newDiffCmd(),
-		newPackCmd(),
 		newBuildCmd(),
+		newCheckCmd(),
+		newDiffCmd(),
 		newServeCmd(),
 	)
 	return cmd

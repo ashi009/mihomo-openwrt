@@ -54,7 +54,7 @@ sources:
 sets:
   - name: google-ai
     behavior: domain
-    intent: Google AI, Gemini, Vertex AI, and Antigravity hosts routed to US unlock nodes
+    intent: Google AI, Gemini, Vertex AI, and Antigravity hosts routed via an eligible, region-stable node
     inputs:
       - geosite-google-gemini
     inline:

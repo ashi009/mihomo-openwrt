@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +47,6 @@ type BuildOptions struct {
 	OutDir       string
 	Offline      bool
 	ForceFetch   bool
-	Client       *http.Client
 }
 
 // BuildArtifact summarizes one compiled .mrs file written by Build.
@@ -102,12 +100,7 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 		return BuildReport{}, err
 	}
 
-	client := opts.Client
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-
-	sourcePaths, err := ensureManifestSources(ctx, m.Sources, opts.CacheDir, opts.Offline, opts.ForceFetch, client)
+	sourcePaths, err := ensureManifestSources(ctx, m.Sources, opts.CacheDir, opts.Offline, opts.ForceFetch)
 	if err != nil {
 		return BuildReport{}, err
 	}
@@ -140,7 +133,7 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 			return BuildReport{}, fmt.Errorf("set %q: unsupported behavior %q (want domain or ipcidr)", set.Name, set.Behavior)
 		}
 
-		var inputs []PackInput
+		var inputs []packInput
 		for _, ref := range set.Inputs {
 			in, err := resolveManifestRef(ref, m.Sources, sourcePaths, builtPaths)
 			if err != nil {
@@ -153,7 +146,7 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 			if err := os.WriteFile(inlinePath, []byte(strings.Join(set.Inline, "\n")+"\n"), 0o644); err != nil {
 				return BuildReport{}, err
 			}
-			inputs = append(inputs, PackInput{Path: inlinePath, Format: behavior})
+			inputs = append(inputs, packInput{Path: inlinePath, Format: behavior})
 		}
 		if len(inputs) == 0 {
 			return BuildReport{}, fmt.Errorf("set %q has neither inputs nor inline entries", set.Name)
@@ -177,7 +170,7 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 
 		outFile := set.Name + ".mrs"
 		outPath := filepath.Join(opts.OutDir, outFile)
-		packOpts := PackOptions{
+		packOpts := packOptions{
 			Inputs:       inputs,
 			ExcludePaths: excludes,
 			MaxSamples:   20,
@@ -188,7 +181,7 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 			packOpts.IPOut = outPath
 		}
 
-		packRes, err := Pack(packOpts)
+		packRes, err := pack(packOpts)
 		if err != nil {
 			return BuildReport{}, fmt.Errorf("build set %q: %w", set.Name, err)
 		}
@@ -231,59 +224,34 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 	return report, nil
 }
 
-func ensureManifestSources(ctx context.Context, sources map[string]ManifestSource, cacheDir string, offline, force bool, client *http.Client) (map[string]string, error) {
+func ensureManifestSources(ctx context.Context, sources map[string]ManifestSource, cacheDir string, offline, force bool) (map[string]string, error) {
 	paths := make(map[string]string, len(sources))
 	for _, name := range sortedKeys(sources) {
 		src := sources[name]
 		if src.URL == "" {
 			return nil, fmt.Errorf("source %q missing url", name)
 		}
-		dst := CachePath(cacheDir, src.URL)
-		if !force {
-			if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
-				paths[name] = dst
-				continue
-			}
-		}
-		if offline {
-			return nil, fmt.Errorf("offline mode: cached source %q missing (%s)", name, dst)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
+		dst, err := ensureCachedURL(ctx, src.URL, cacheDir, offline, force)
 		if err != nil {
-			return nil, fmt.Errorf("source %q request: %w", name, err)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("fetch source %q (%s): %w", name, src.URL, err)
-		}
-		body, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("read source %q (%s): %w", name, src.URL, readErr)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("fetch source %q (%s): HTTP %d", name, src.URL, resp.StatusCode)
-		}
-		if err := writeFileAtomic(dst, body); err != nil {
-			return nil, fmt.Errorf("cache source %q: %w", name, err)
+			return nil, fmt.Errorf("source %q: %w", name, err)
 		}
 		paths[name] = dst
 	}
 	return paths, nil
 }
 
-func resolveManifestRef(ref string, sources map[string]ManifestSource, sourcePaths, builtPaths map[string]string) (PackInput, error) {
+func resolveManifestRef(ref string, sources map[string]ManifestSource, sourcePaths, builtPaths map[string]string) (packInput, error) {
 	if p, ok := builtPaths[ref]; ok {
-		return PackInput{Path: p, Format: "mrs"}, nil
+		return packInput{Path: p, Format: "mrs"}, nil
 	}
 	if p, ok := sourcePaths[ref]; ok {
 		fmtStr := sources[ref].Format
 		if fmtStr == "" {
 			fmtStr = "auto"
 		}
-		return PackInput{Path: p, Format: fmtStr}, nil
+		return packInput{Path: p, Format: fmtStr}, nil
 	}
-	return PackInput{}, fmt.Errorf("unknown source or previously built set %q", ref)
+	return packInput{}, fmt.Errorf("unknown source or previously built set %q", ref)
 }
 
 func fileDigest(path string) (int64, string, error) {

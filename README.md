@@ -23,7 +23,7 @@ It runs a kernel `system` TUN (`mihomo0`) without gVisor or MIPStack, managed di
 - **Flash & Low-Memory Protection ([`mihomo/rootfs/etc/init.d/mihomo`](mihomo/rootfs/etc/init.d/mihomo))**:
   - Executes from overlay, runs `cache.db` via `/tmp/mihomo-cache.db` with atomic persistence back to flash on stop, sets `GOMEMLIMIT=128MiB` and `GOGC=50` (overridable via `/etc/mihomo/service.env`), and validates configs via `mihomo -t` before restarting.
 - **Intent-Driven `.mrs` Rule Pipeline & `rulekit` ([`mihomo/config/rules/`](mihomo/config/rules/), [`mihomo/config/tools/rulekit/`](mihomo/config/tools/rulekit/))**:
-  - Compiles compact two-phase `.mrs` sets (`domain` -> `ipcidr` -> `MATCH`) from [`mihomo/config/rules/manifest.yaml`](mihomo/config/rules/manifest.yaml) with explicit exclusions/allowlists, gates every build against [`mihomo/config/rules/assertions.yaml`](mihomo/config/rules/assertions.yaml), and ships a Go CLI + React/Tailwind/shadcn Workbench UI for semantic diffing, auditing, and route simulation.
+  - Pairs high-level routing intents ([`intents.yaml`](mihomo/config/rules/intents.yaml)) with a declarative `.mrs` build manifest ([`manifest.yaml`](mihomo/config/rules/manifest.yaml)) for compact two-phase rule-sets (`domain` -> `ipcidr` -> `MATCH`), gates every build with [`assertions.yaml`](mihomo/config/rules/assertions.yaml), and ships a Go harness CLI (`build`, `check`, `diff`, `serve`) + Workbench UI.
 
 ## Quick Start
 
@@ -86,14 +86,8 @@ bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- build \
   --manifest "$PWD/mihomo/config/rules/manifest.yaml" \
   --out /tmp/rulekit-out
 
-# Audit shadowing, DNS-bypass barriers, and classical providers
-bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- audit \
-  --strict \
-  --config /path/to/config.yaml \
-  --rules-dir /tmp/rulekit-out
-
-# Verify intent assertions (mihomo/config/rules/assertions.yaml)
-bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- sim \
+# Audit rules (strict shadowing, DNS-bypass barriers, non-.mrs providers) and verify intent assertions
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- check \
   --config /path/to/config.yaml \
   --rules-dir /tmp/rulekit-out \
   --assert "$PWD/mihomo/config/rules/assertions.yaml"
@@ -104,7 +98,7 @@ bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- diff \
   -b /path/to/candidate.yaml \
   --rules-dir /tmp/rulekit-out
 
-# Launch local Workbench UI (http://127.0.0.1:8787/)
+# Launch local stateful Server + Workbench UI (http://127.0.0.1:8787/)
 (cd mihomo/config/tools/rulekit/web && pnpm install && pnpm build)
 bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- serve \
   -a /path/to/baseline.yaml \

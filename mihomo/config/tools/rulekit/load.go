@@ -6,16 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
+	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/resource"
 	"github.com/metacubex/mihomo/component/trie"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
@@ -55,15 +54,6 @@ type ProviderMeta struct {
 	DomainEntries  []string
 	IPCidrEntries  []netip.Prefix
 	ClassicalRules []ClassicalEntry
-}
-
-// FetchResult describes one remote rule-provider checked or downloaded by Fetch.
-type FetchResult struct {
-	Name   string `json:"name"`
-	URL    string `json:"url"`
-	Path   string `json:"path"`
-	Cached bool   `json:"cached"`
-	Bytes  int    `json:"bytes"`
 }
 
 type dnsPolicyTarget struct {
@@ -143,80 +133,31 @@ func sanitizeFilename(s string) string {
 	return strings.Trim(b.String(), "._")
 }
 
-// Fetch downloads http rule-providers referenced by cfgPath into cacheDir.
-func Fetch(ctx context.Context, cfgPath, cacheDir string, force bool, client *http.Client) ([]FetchResult, error) {
+func ensureCachedURL(ctx context.Context, rawURL, cacheDir string, offline, force bool) (string, error) {
 	if cacheDir == "" {
-		return nil, errors.New("cache directory is required")
+		return "", fmt.Errorf("cache directory is required for %s", rawURL)
 	}
-	buf, err := os.ReadFile(cfgPath)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dst := CachePath(cacheDir, rawURL)
+	if !force {
+		if info, err := os.Stat(dst); err == nil && !info.IsDir() && info.Size() > 0 {
+			return filepath.Abs(dst)
+		}
+	}
+	if offline {
+		return "", fmt.Errorf("offline mode: cached file missing for %s (expected %s)", rawURL, dst)
+	}
+	vehicle := resource.NewHTTPVehicle(rawURL, dst, "", nil, resource.DefaultHttpTimeout, 0)
+	buf, _, err := vehicle.Read(ctx, utils.HashType{})
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("fetch %s: %w", rawURL, err)
 	}
-	rawCfg, err := config.UnmarshalRawConfig(buf)
-	if err != nil {
-		return nil, fmt.Errorf("unmarshal %s: %w", cfgPath, err)
+	if err := vehicle.Write(buf); err != nil {
+		return "", fmt.Errorf("cache %s: %w", rawURL, err)
 	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return nil, err
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-
-	names := sortedKeys(rawCfg.RuleProvider)
-	var results []FetchResult
-	for _, name := range names {
-		mapping := rawCfg.RuleProvider[name]
-		rpType, _ := mapping["type"].(string)
-		if rpType != "http" {
-			continue
-		}
-		rawURL, _ := mapping["url"].(string)
-		if rawURL == "" {
-			return nil, fmt.Errorf("rule-provider %q has type=http without url", name)
-		}
-		dst := CachePath(cacheDir, rawURL)
-		if !force {
-			if info, statErr := os.Stat(dst); statErr == nil && info.Size() > 0 {
-				results = append(results, FetchResult{
-					Name:   name,
-					URL:    rawURL,
-					Path:   dst,
-					Cached: true,
-					Bytes:  int(info.Size()),
-				})
-				continue
-			}
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-		if err != nil {
-			return nil, fmt.Errorf("rule-provider %q request: %w", name, err)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("fetch rule-provider %q (%s): %w", name, rawURL, err)
-		}
-		body, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("read rule-provider %q (%s): %w", name, rawURL, readErr)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("fetch rule-provider %q (%s): HTTP %d", name, rawURL, resp.StatusCode)
-		}
-		if err := writeFileAtomic(dst, body); err != nil {
-			return nil, fmt.Errorf("write cache for %q: %w", name, err)
-		}
-		results = append(results, FetchResult{
-			Name:   name,
-			URL:    rawURL,
-			Path:   dst,
-			Cached: false,
-			Bytes:  len(body),
-		})
-	}
-	return results, nil
+	return filepath.Abs(dst)
 }
 
 func writeFileAtomic(dst string, data []byte) error {
@@ -245,14 +186,16 @@ func writeFileAtomic(dst string, data []byte) error {
 	return nil
 }
 
-// LoadOptions configures offline loading of a mihomo YAML file.
+// LoadOptions configures loading of a mihomo YAML file.
 type LoadOptions struct {
+	Context    context.Context
 	ConfigPath string
 	CacheDir   string
 	RulesDir   string
+	Offline    bool
 }
 
-// Load parses cfgPath completely offline using cached http rule-providers from cacheDir.
+// Load parses cfgPath using CacheDir (auto-fetching uncached remote rule-providers).
 func Load(cfgPath, cacheDir string) (*Snapshot, error) {
 	return LoadWithOptions(LoadOptions{
 		ConfigPath: cfgPath,
@@ -260,7 +203,7 @@ func Load(cfgPath, cacheDir string) (*Snapshot, error) {
 	})
 }
 
-// LoadWithOptions parses opts.ConfigPath offline using CacheDir and optional RulesDir fallback.
+// LoadWithOptions parses opts.ConfigPath using RulesDir overrides and CacheDir (via mihomo HTTPVehicle unless Offline).
 func LoadWithOptions(opts LoadOptions) (*Snapshot, error) {
 	absCfg, err := filepath.Abs(opts.ConfigPath)
 	if err != nil {
@@ -290,7 +233,7 @@ func LoadWithOptions(opts LoadOptions) (*Snapshot, error) {
 		return nil, err
 	}
 
-	metas, err := rewriteProviders(rawCfg, filepath.Dir(absCfg), opts.CacheDir, opts.RulesDir, stagingDir)
+	metas, err := rewriteProviders(opts.Context, rawCfg, filepath.Dir(absCfg), opts.CacheDir, opts.RulesDir, stagingDir, opts.Offline)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +277,7 @@ func LoadWithOptions(opts LoadOptions) (*Snapshot, error) {
 	return snap, nil
 }
 
-func rewriteProviders(rawCfg *config.RawConfig, cfgDir, cacheDir, rulesDir, stagingDir string) (map[string]*ProviderMeta, error) {
+func rewriteProviders(ctx context.Context, rawCfg *config.RawConfig, cfgDir, cacheDir, rulesDir, stagingDir string, offline bool) (map[string]*ProviderMeta, error) {
 	metas := make(map[string]*ProviderMeta, len(rawCfg.RuleProvider))
 	names := sortedKeys(rawCfg.RuleProvider)
 	for idx, name := range names {
@@ -382,18 +325,11 @@ func rewriteProviders(rawCfg *config.RawConfig, cfgDir, cacheDir, rulesDir, stag
 				}
 			}
 			if resolvedPath == "" {
-				if cacheDir == "" {
-					return nil, fmt.Errorf("rule-provider %q (%s) requires -cache directory", name, rawURL)
-				}
-				cached := CachePath(cacheDir, rawURL)
-				absCached, err := filepath.Abs(cached)
+				var err error
+				resolvedPath, err = ensureCachedURL(ctx, rawURL, cacheDir, offline, false)
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("rule-provider %q: %w", name, err)
 				}
-				if info, err := os.Stat(absCached); err != nil || info.IsDir() {
-					return nil, fmt.Errorf("cached file missing for rule-provider %q (%s): run fetch first (expected %s)", name, rawURL, absCached)
-				}
-				resolvedPath = absCached
 			}
 			relStage := filepath.Join("providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
 			if err := os.Symlink(resolvedPath, filepath.Join(stagingDir, relStage)); err != nil {

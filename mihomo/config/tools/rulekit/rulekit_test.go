@@ -472,8 +472,8 @@ func TestPackRoundTripMRS(t *testing.T) {
 	domainMRS := filepath.Join(dir, "out-domain.mrs")
 	ipMRS := filepath.Join(dir, "out-ip.mrs")
 
-	res, err := Pack(PackOptions{
-		Inputs:       []PackInput{{Path: inClassical, Format: "auto"}},
+	res, err := pack(packOptions{
+		Inputs:       []packInput{{Path: inClassical, Format: "auto"}},
 		ExcludePaths: []string{excludeFile},
 		DomainOut:    domainMRS,
 		IPOut:        ipMRS,
@@ -537,11 +537,16 @@ rules:
 	}
 }
 
-func TestFetchWithLocalServer(t *testing.T) {
+func TestLoadAutoFetchAndCache(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("DOMAIN,fetched.example.com\n"))
 	}))
-	defer srv.Close()
+	srvClosed := false
+	defer func() {
+		if !srvClosed {
+			srv.Close()
+		}
+	}()
 
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "cache")
@@ -558,29 +563,33 @@ rules:
   - MATCH,DIRECT
 `)
 
-	res1, err := Fetch(context.Background(), cfgPath, cacheDir, false, srv.Client())
-	if err != nil {
-		t.Fatalf("Fetch failed: %v", err)
-	}
-	if len(res1) != 1 || res1[0].Cached {
-		t.Fatalf("expected 1 freshly downloaded result, got %+v", res1)
-	}
-	res2, err := Fetch(context.Background(), cfgPath, cacheDir, false, srv.Client())
-	if err != nil {
-		t.Fatalf("second Fetch failed: %v", err)
-	}
-	if !res2[0].Cached {
-		t.Fatalf("expected second Fetch to hit cache, got %+v", res2)
+	// Offline mode must fail when cache does not exist yet.
+	if _, err := LoadWithOptions(LoadOptions{ConfigPath: cfgPath, CacheDir: cacheDir, Offline: true}); err == nil {
+		t.Fatalf("expected offline LoadWithOptions to fail with empty cache")
 	}
 
-	snap, err := Load(cfgPath, cacheDir)
+	// Default auto-fetch populates cache via mihomo HTTPVehicle.
+	snap1, err := Load(cfgPath, cacheDir)
 	if err != nil {
-		t.Fatalf("Load fetched config failed: %v", err)
+		t.Fatalf("Load auto-fetch failed: %v", err)
 	}
-	defer func() { _ = snap.Close() }()
-
-	if got := Eval(snap, Query{Host: "fetched.example.com"}).FinalOutbound; got != "REJECT" {
+	if got := Eval(snap1, Query{Host: "fetched.example.com"}).FinalOutbound; got != "REJECT" {
+		_ = snap1.Close()
 		t.Fatalf("expected fetched.example.com -> REJECT, got %q", got)
+	}
+	_ = snap1.Close()
+
+	// After stopping the HTTP server, offline reload succeeds purely from cache.
+	srv.Close()
+	srvClosed = true
+	snap2, err := LoadWithOptions(LoadOptions{ConfigPath: cfgPath, CacheDir: cacheDir, Offline: true})
+	if err != nil {
+		t.Fatalf("offline LoadWithOptions after cache failed: %v", err)
+	}
+	defer func() { _ = snap2.Close() }()
+
+	if got := Eval(snap2, Query{Host: "fetched.example.com"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected fetched.example.com -> REJECT offline, got %q", got)
 	}
 }
 
@@ -636,7 +645,6 @@ sets:
 		ManifestPath: manifestPath,
 		CacheDir:     cacheDir,
 		OutDir:       outDir,
-		Client:       srv.Client(),
 	})
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
@@ -718,7 +726,6 @@ sets:
 		ManifestPath: manifestPath,
 		CacheDir:     cacheDir,
 		OutDir:       outDir,
-		Client:       srv.Client(),
 	}); err != nil {
 		t.Fatalf("Build failed: %v", err)
 	}
@@ -757,8 +764,8 @@ func TestServeAPI(t *testing.T) {
 	}
 	inA := writeTestFile(t, dir, "old.list", "DOMAIN-SUFFIX,example.com\n")
 	inB := writeTestFile(t, dir, "new.txt", "+.example.com\n")
-	if _, err := Pack(PackOptions{
-		Inputs:    []PackInput{{Path: inB, Format: "domain"}},
+	if _, err := pack(packOptions{
+		Inputs:    []packInput{{Path: inB, Format: "domain"}},
 		DomainOut: filepath.Join(rulesDir, "example.mrs"),
 	}); err != nil {
 		t.Fatal(err)
@@ -809,6 +816,12 @@ rules:
 	if ov := srv.Overview(); ov.Diff == nil || len(ov.Diff.RouteChanges) == 0 {
 		t.Fatalf("expected non-empty route changes in srv.Overview(), got %+v", ov.Diff)
 	}
+	if a := srv.Audit(); a.Summary.TotalRules == 0 {
+		t.Fatalf("expected non-zero rules in srv.Audit(), got %+v", a.Summary)
+	}
+	if d := srv.Diff(); d == nil || len(d.RouteChanges) == 0 {
+		t.Fatalf("expected non-empty route changes in srv.Diff(), got %+v", d)
+	}
 	if sr := srv.Sim(SimRequest{Host: "app.example.com"}); sr.A == nil || sr.A.FinalOutbound != "DIRECT" || sr.B.FinalOutbound != "REJECT" {
 		t.Fatalf("unexpected srv.Sim() response: %+v", sr)
 	}
@@ -853,16 +866,16 @@ func TestLoadHTTPRuleProvidersFromRulesDir(t *testing.T) {
 	}
 
 	byPathIn := writeTestFile(t, dir, "by-path.txt", "+.bypath.example.com\n")
-	if _, err := Pack(PackOptions{
-		Inputs:    []PackInput{{Path: byPathIn, Format: "domain"}},
+	if _, err := pack(packOptions{
+		Inputs:    []packInput{{Path: byPathIn, Format: "domain"}},
 		DomainOut: filepath.Join(rulesDir, "custom-name.mrs"),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	byURLIn := writeTestFile(t, dir, "by-url.txt", "+.byurl.example.com\n")
-	if _, err := Pack(PackOptions{
-		Inputs:    []PackInput{{Path: byURLIn, Format: "domain"}},
+	if _, err := pack(packOptions{
+		Inputs:    []packInput{{Path: byURLIn, Format: "domain"}},
 		DomainOut: filepath.Join(rulesDir, "from-url.mrs"),
 	}); err != nil {
 		t.Fatal(err)
@@ -870,8 +883,8 @@ func TestLoadHTTPRuleProvidersFromRulesDir(t *testing.T) {
 
 	fallbackURL := "https://example.invalid/rules/fallback.mrs"
 	fallbackIn := writeTestFile(t, dir, "fallback.txt", "+.fallback.example.com\n")
-	if _, err := Pack(PackOptions{
-		Inputs:    []PackInput{{Path: fallbackIn, Format: "domain"}},
+	if _, err := pack(packOptions{
+		Inputs:    []packInput{{Path: fallbackIn, Format: "domain"}},
 		DomainOut: CachePath(cacheDir, fallbackURL),
 	}); err != nil {
 		t.Fatal(err)
@@ -955,14 +968,14 @@ func TestPackSubtractPartialApexAndSubdomain(t *testing.T) {
 	outMrs := filepath.Join(dir, "out.mrs")
 	exMrs := filepath.Join(dir, "ex.mrs")
 
-	if _, err := Pack(PackOptions{
-		Inputs:    []PackInput{{Path: exFile, Format: "domain"}},
+	if _, err := pack(packOptions{
+		Inputs:    []packInput{{Path: exFile, Format: "domain"}},
 		DomainOut: exMrs,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Pack(PackOptions{
-		Inputs:       []PackInput{{Path: inFile, Format: "domain"}},
+	res, err := pack(packOptions{
+		Inputs:       []packInput{{Path: inFile, Format: "domain"}},
 		ExcludePaths: []string{exFile},
 		DomainOut:    outMrs,
 	})

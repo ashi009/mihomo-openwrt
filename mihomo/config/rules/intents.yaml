@@ -1,0 +1,61 @@
+# High-level routing intents (human-authored "why", agent-maintained).
+# Keep proxy node selection/implementation details in config profiles, not here.
+
+- id: google-ai
+  goal: Route Google AI services (Gemini, AI Studio, NotebookLM, Vertex AI, Antigravity) through an eligible region node that can access Google AI.
+  constraints:
+    - Keep Google AI pinned to a consistent region/node policy rather than jumping across regions, reducing anti-abuse / risk-control triggers.
+  examples:
+    - gemini.google.com
+    - aistudio.google.com
+    - notebooklm.google.com
+    - antigravity.google
+
+- id: ai
+  goal: Route other international AI platforms (OpenAI, Anthropic, Copilot, Apple Intelligence Relay) through eligible non-restricted nodes.
+  examples:
+    - chatgpt.com
+    - api.openai.com
+    - claude.ai
+    - copilot.microsoft.com
+    - apple-relay.apple.com
+
+- id: netflix
+  goal: Allow selecting the desired viewing region per content library for Netflix streaming and CDN traffic.
+  examples:
+    - www.netflix.com
+
+- id: bahamut
+  goal: Route Bahamut Anime Crazy via Taiwan-eligible nodes by default.
+  examples:
+    - ani.gamer.com.tw
+
+- id: bilibili
+  goal: Route Bilibili directly by default for mainland content, with optional HK/MO/TW switching and domestic DNS resolution.
+  examples:
+    - www.bilibili.com
+
+- id: adblock
+  goal: Block ad-serving and tracking domains while avoiding false positives on OS, browser, and TLS certificate infrastructure.
+  constraints:
+    - Preserve CRL/OCSP endpoints such as crl.microsoft.com even if upstream ad lists include them.
+  examples:
+    - stats.g.doubleclick.net
+    - crl.microsoft.com
+
+- id: direct
+  goal: Route LAN addresses, Tailscale control/DERP relays, safe domestic CDNs (Apple/Microsoft/Steam CN), mainland websites, and CN IP fallback directly.
+  constraints:
+    - Resolve direct domestic domains via domestic DoH and populate kernel DNS-bypass sets before any non-domain rule barrier.
+  examples:
+    - www.baidu.com
+    - updates.cdn-apple.com
+    - controlplane.tailscale.com
+    - router.tailnet.ts.net
+
+- id: default
+  goal: Proxy all remaining unmatched traffic through the user-selectable whitelist proxy group.
+  examples:
+    - github.com
+    - www.youtube.com
+    - steamcommunity.com

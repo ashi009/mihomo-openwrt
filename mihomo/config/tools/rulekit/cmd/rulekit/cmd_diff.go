@@ -14,6 +14,7 @@ func newDiffCmd() *cobra.Command {
 	c := &diffCmd{
 		cacheDir:   defaultCacheDir(),
 		maxSamples: 20,
+		scope:      "baseline",
 	}
 	cmd := &cobra.Command{
 		Use:   "diff",
@@ -30,6 +31,8 @@ func newDiffCmd() *cobra.Command {
 	flags.StringVar(&c.rulesDir, "rules-dir", "", "optional directory containing local .mrs files")
 	flags.StringVar(&c.queriesPath, "queries", "", "optional file with extra domains/IPs to probe")
 	flags.IntVar(&c.maxSamples, "max-samples", c.maxSamples, "max samples per change bucket")
+	flags.StringVar(&c.scope, "scope", c.scope, "probe scope: baseline (A) or union (A u B)")
+	flags.BoolVar(&c.offline, "offline", false, "require remote rule-providers to already exist in cache")
 	flags.BoolVar(&c.asJSON, "json", false, "output JSON")
 	return cmd
 }
@@ -41,10 +44,15 @@ type diffCmd struct {
 	rulesDir    string
 	queriesPath string
 	maxSamples  int
+	scope       string
+	offline     bool
 	asJSON      bool
 }
 
 func (c *diffCmd) run(cmd *cobra.Command, _ []string) error {
+	if c.scope != "baseline" && c.scope != "union" {
+		return fmt.Errorf("invalid --scope %q: want baseline or union", c.scope)
+	}
 	var extra []string
 	if c.queriesPath != "" {
 		buf, err := os.ReadFile(c.queriesPath)
@@ -55,9 +63,11 @@ func (c *diffCmd) run(cmd *cobra.Command, _ []string) error {
 	}
 
 	snapA, err := rulekit.LoadWithOptions(rulekit.LoadOptions{
+		Context:    cmd.Context(),
 		ConfigPath: c.cfgA,
 		CacheDir:   c.cacheDir,
 		RulesDir:   c.rulesDir,
+		Offline:    c.offline,
 	})
 	if err != nil {
 		return fmt.Errorf("load A: %w", err)
@@ -65,9 +75,11 @@ func (c *diffCmd) run(cmd *cobra.Command, _ []string) error {
 	defer func() { _ = snapA.Close() }()
 
 	snapB, err := rulekit.LoadWithOptions(rulekit.LoadOptions{
+		Context:    cmd.Context(),
 		ConfigPath: c.cfgB,
 		CacheDir:   c.cacheDir,
 		RulesDir:   c.rulesDir,
+		Offline:    c.offline,
 	})
 	if err != nil {
 		return fmt.Errorf("load B: %w", err)
@@ -89,11 +101,20 @@ func (c *diffCmd) run(cmd *cobra.Command, _ []string) error {
 	_, _ = fmt.Fprintf(out, "Config B: %d rules, %d providers (domain=%d, ipcidr=%d, classical=%d)\n",
 		report.MetricsB.RuleCount, report.MetricsB.ProviderCount,
 		report.MetricsB.DomainProviders, report.MetricsB.IPCIDRProviders, report.MetricsB.ClassicalProviders)
-	_, _ = fmt.Fprintf(out, "Probes:   %d total, %d unchanged\n", report.TotalProbes, report.UnchangedProbes)
 
-	printBuckets(out, "Route Changes", report.RouteChanges)
-	printBuckets(out, "DNS Bypass Changes", report.DNSBypassChanges)
-	printBuckets(out, "DNS Policy Changes", report.DNSPolicyChanges)
+	total, unchanged := report.TotalProbes, report.UnchangedProbes
+	routeChanges, bypassChanges, dnsChanges := report.RouteChanges, report.DNSBypassChanges, report.DNSPolicyChanges
+	scope := "union"
+	if c.scope == "baseline" && report.BaselineDiff != nil {
+		scope = "baseline"
+		total, unchanged = report.BaselineDiff.TotalProbes, report.BaselineDiff.UnchangedProbes
+		routeChanges, bypassChanges, dnsChanges = report.BaselineDiff.RouteChanges, report.BaselineDiff.DNSBypassChanges, report.BaselineDiff.DNSPolicyChanges
+	}
+
+	_, _ = fmt.Fprintf(out, "Probes (%s): %d total, %d unchanged\n", scope, total, unchanged)
+	printBuckets(out, "Route Changes", routeChanges)
+	printBuckets(out, "DNS Bypass Changes", bypassChanges)
+	printBuckets(out, "DNS Policy Changes", dnsChanges)
 	return nil
 }
 
