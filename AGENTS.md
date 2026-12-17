@@ -20,7 +20,7 @@ Keep boundaries strict between repo-global build infrastructure and Mihomo domai
 
 - **Patch hygiene**: Never hand-edit `.patch` files. Replay onto a temporary upstream checkout and regenerate with `git format-patch --no-numbered --no-signature`.
 - **Single source of truth for config schema**: After changing Go config structs in `mihomo`, `sing-tun`, or `mihomo/component/tailnet`, run `bazel run //mihomo/config/lib/api:update` (`*_schema_test` enforces freshness). Avoid `[]uint8` fields in config structs (Go marshals `[]uint8` as base64 in JSON; use `[]uint16` or `[]uint32`).
-- **DNS bypass rule ordering**: `tunnel.MatchDomainDirect` stops conservatively at the first non-domain rule-set (`ipcidr`/`classical`) or `MATCH` barrier. Keep routing in two clean phases (`domain` -> `ipcidr` -> `MATCH`) and gate changes with `rulekit audit` and `rulekit sim -assert mihomo/config/rules/assertions.yaml`.
+- **DNS bypass rule ordering**: `tunnel.MatchDomainDirect` stops conservatively at the first non-domain rule-set (`ipcidr`/`classical`) or `MATCH` barrier. Keep routing in two clean phases (`domain` -> `ipcidr` -> `MATCH`) and gate changes with `rulekit audit --strict` and `rulekit sim --assert mihomo/config/rules/assertions.yaml`.
 - **Keep the router binary slim**: Offline build/analysis tooling belongs in `//mihomo/config/tools/`, not linked into `//mihomo`. Keep `//mihomo:no_gvisor_test` green.
 - **No private data in this repository**: Never commit private domain overrides, subscription URLs, router hostnames/LAN IPs, or OAuth/Tailscale credentials.
 
@@ -37,7 +37,7 @@ Keep boundaries strict between repo-global build infrastructure and Mihomo domai
 - Rule build, audit, and intent assertions:
   ```sh
   bazel build //mihomo/config/tools/rulekit/cmd/rulekit //mihomo/config:example
-  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit build -manifest mihomo/config/rules/manifest.yaml -out /tmp/rulekit-out
-  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit audit -strict -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir /tmp/rulekit-out
-  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit sim -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir /tmp/rulekit-out -assert mihomo/config/rules/assertions.yaml
+  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit build --manifest mihomo/config/rules/manifest.yaml --out /tmp/rulekit-out
+  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit audit --strict --config bazel-bin/mihomo/config/native-mrs.yaml --rules-dir /tmp/rulekit-out
+  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit sim --config bazel-bin/mihomo/config/native-mrs.yaml --rules-dir /tmp/rulekit-out --assert mihomo/config/rules/assertions.yaml
   ```

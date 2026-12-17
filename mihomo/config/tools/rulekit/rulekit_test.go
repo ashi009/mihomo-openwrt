@@ -794,7 +794,7 @@ rules:
   expect_target: REJECT
 `)
 
-	handler, closeFn, err := NewHandler(ServerOptions{
+	srv, err := NewServer(ServerOptions{
 		ConfigA:        cfgA,
 		ConfigB:        cfgB,
 		RulesDir:       rulesDir,
@@ -802,12 +802,19 @@ rules:
 		MaxSamples:     10,
 	})
 	if err != nil {
-		t.Fatalf("NewHandler failed: %v", err)
+		t.Fatalf("NewServer failed: %v", err)
 	}
-	defer func() { _ = closeFn() }()
+	defer func() { _ = srv.Close() }()
+
+	if ov := srv.Overview(); ov.Diff == nil || len(ov.Diff.RouteChanges) == 0 {
+		t.Fatalf("expected non-empty route changes in srv.Overview(), got %+v", ov.Diff)
+	}
+	if sr := srv.Sim(SimRequest{Host: "app.example.com"}); sr.A == nil || sr.A.FinalOutbound != "DIRECT" || sr.B.FinalOutbound != "REJECT" {
+		t.Fatalf("unexpected srv.Sim() response: %+v", sr)
+	}
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/overview status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -824,7 +831,7 @@ rules:
 
 	simBody := bytes.NewBufferString(`{"host":"app.example.com"}`)
 	recSim := httptest.NewRecorder()
-	handler.ServeHTTP(recSim, httptest.NewRequest(http.MethodPost, "/api/sim", simBody))
+	srv.ServeHTTP(recSim, httptest.NewRequest(http.MethodPost, "/api/sim", simBody))
 	if recSim.Code != http.StatusOK {
 		t.Fatalf("POST /api/sim status=%d body=%s", recSim.Code, recSim.Body.String())
 	}

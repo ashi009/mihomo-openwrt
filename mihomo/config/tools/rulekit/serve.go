@@ -97,10 +97,19 @@ type SimResponse struct {
 	B Result  `json:"b"`
 }
 
-// NewHandler loads configured snapshots, precomputes overview metrics, and returns an http.Handler plus cleanup function.
-func NewHandler(opts ServerOptions) (http.Handler, func() error, error) {
+// Server holds loaded rulekit snapshots and exposes domain and HTTP workbench handlers.
+type Server struct {
+	snapA     *Snapshot
+	snapB     *Snapshot
+	overview  OverviewResponse
+	staticDir string
+	mux       *http.ServeMux
+}
+
+// NewServer loads configured snapshots, precomputes overview metrics, and constructs a Server.
+func NewServer(opts ServerOptions) (*Server, error) {
 	if opts.ConfigB == "" {
-		return nil, nil, errors.New("ConfigB is required")
+		return nil, errors.New("ConfigB is required")
 	}
 	if opts.MaxSamples <= 0 {
 		opts.MaxSamples = 100
@@ -115,7 +124,7 @@ func NewHandler(opts ServerOptions) (http.Handler, func() error, error) {
 			RulesDir:   opts.RulesDir,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("load ConfigA: %w", err)
+			return nil, fmt.Errorf("load ConfigA: %w", err)
 		}
 	}
 
@@ -128,92 +137,122 @@ func NewHandler(opts ServerOptions) (http.Handler, func() error, error) {
 		if snapA != nil {
 			_ = snapA.Close()
 		}
-		return nil, nil, fmt.Errorf("load ConfigB: %w", err)
+		return nil, fmt.Errorf("load ConfigB: %w", err)
 	}
 
-	closeFn := func() error {
-		var firstErr error
-		if snapA != nil {
-			firstErr = snapA.Close()
-		}
-		if err := snapB.Close(); firstErr == nil {
-			firstErr = err
-		}
-		return firstErr
-	}
-
-	overview := OverviewResponse{
-		ConfigB: ConfigSummary{
-			Name: filepath.Base(opts.ConfigB),
-			Path: snapB.ConfigPath,
+	srv := &Server{
+		snapA:     snapA,
+		snapB:     snapB,
+		staticDir: opts.StaticDir,
+		overview: OverviewResponse{
+			ConfigB: ConfigSummary{
+				Name: filepath.Base(opts.ConfigB),
+				Path: snapB.ConfigPath,
+			},
+			AuditB: Audit(snapB, AuditOptions{MaxSamples: opts.MaxSamples}),
 		},
-		AuditB: Audit(snapB, AuditOptions{MaxSamples: opts.MaxSamples}),
 	}
 	if snapA != nil {
 		auditA := Audit(snapA, AuditOptions{MaxSamples: opts.MaxSamples})
 		diffReport := Diff(snapA, snapB, DiffOptions{MaxSamples: opts.MaxSamples})
-		overview.ConfigA = &ConfigSummary{
+		srv.overview.ConfigA = &ConfigSummary{
 			Name: filepath.Base(opts.ConfigA),
 			Path: snapA.ConfigPath,
 		}
-		overview.AuditA = &auditA
-		overview.Diff = &diffReport
+		srv.overview.AuditA = &auditA
+		srv.overview.Diff = &diffReport
 	}
 
 	if opts.ManifestPath != "" {
 		mv, err := loadManifestView(opts.ManifestPath, opts.RulesDir)
 		if err != nil {
-			_ = closeFn()
-			return nil, nil, err
+			_ = srv.Close()
+			return nil, err
 		}
-		overview.Manifest = mv
+		srv.overview.Manifest = mv
 	}
 	if opts.AssertionsPath != "" {
 		statuses, err := evalAssertionsFile(snapB, opts.AssertionsPath)
 		if err != nil {
-			_ = closeFn()
-			return nil, nil, err
+			_ = srv.Close()
+			return nil, err
 		}
-		overview.Assertions = statuses
+		srv.overview.Assertions = statuses
 	}
 
+	srv.mux = srv.buildMux()
+	return srv, nil
+}
+
+// Close releases loaded snapshots and temporary staging directories.
+func (s *Server) Close() error {
+	var firstErr error
+	if s.snapA != nil {
+		firstErr = s.snapA.Close()
+	}
+	if s.snapB != nil {
+		if err := s.snapB.Close(); firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// Overview returns the precomputed audit, diff, manifest, and assertion overview.
+func (s *Server) Overview() OverviewResponse {
+	return s.overview
+}
+
+// Sim evaluates one query against the candidate snapshot and optional baseline snapshot.
+func (s *Server) Sim(req SimRequest) SimResponse {
+	all := true
+	if req.All != nil {
+		all = *req.All
+	}
+	q := Query{
+		Host:            req.Host,
+		IP:              req.IP,
+		Port:            req.Port,
+		Network:         req.Network,
+		AllMatches:      all,
+		SelectOverrides: req.Select,
+	}
+	resp := SimResponse{
+		B: Eval(s.snapB, q),
+	}
+	if s.snapA != nil {
+		resA := Eval(s.snapA, q)
+		resp.A = &resA
+	}
+	return resp
+}
+
+// ServeHTTP dispatches HTTP API and optional static workbench requests.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
-		writeHTTPJSON(w, http.StatusOK, overview)
-	})
-	mux.HandleFunc("POST /api/sim", func(w http.ResponseWriter, r *http.Request) {
-		var req SimRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		all := true
-		if req.All != nil {
-			all = *req.All
-		}
-		q := Query{
-			Host:            req.Host,
-			IP:              req.IP,
-			Port:            req.Port,
-			Network:         req.Network,
-			AllMatches:      all,
-			SelectOverrides: req.Select,
-		}
-		resp := SimResponse{
-			B: Eval(snapB, q),
-		}
-		if snapA != nil {
-			resA := Eval(snapA, q)
-			resp.A = &resA
-		}
-		writeHTTPJSON(w, http.StatusOK, resp)
-	})
-
-	if opts.StaticDir != "" {
-		mux.Handle("/", spaFileHandler(opts.StaticDir))
+	mux.HandleFunc("GET /api/overview", s.handleOverview)
+	mux.HandleFunc("POST /api/sim", s.handleSim)
+	if s.staticDir != "" {
+		mux.Handle("/", spaFileHandler(s.staticDir))
 	}
+	return mux
+}
 
-	return mux, closeFn, nil
+func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
+	writeHTTPJSON(w, http.StatusOK, s.Overview())
+}
+
+func (s *Server) handleSim(w http.ResponseWriter, r *http.Request) {
+	var req SimRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, s.Sim(req))
 }
 
 func loadManifestView(manifestPath, rulesDir string) (*ManifestView, error) {

@@ -1,1 +1,2 @@
 *.patch -whitespace
+mihomo/config/tools/rulekit/web/pnpm-lock.yaml linguist-generated=true

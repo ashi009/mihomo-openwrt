@@ -83,36 +83,36 @@ To exempt specific outbound sockets on any LAN host (for P2P NAT traversal or di
 ```sh
 # Build compiled .mrs rule-sets + manifest.json
 bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- build \
-  -manifest "$PWD/mihomo/config/rules/manifest.yaml" \
-  -out /tmp/rulekit-out
+  --manifest "$PWD/mihomo/config/rules/manifest.yaml" \
+  --out /tmp/rulekit-out
 
 # Audit shadowing, DNS-bypass barriers, and classical providers
 bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- audit \
-  -strict \
-  -config /path/to/config.yaml \
-  -rules-dir /tmp/rulekit-out
+  --strict \
+  --config /path/to/config.yaml \
+  --rules-dir /tmp/rulekit-out
 
 # Verify intent assertions (mihomo/config/rules/assertions.yaml)
 bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- sim \
-  -config /path/to/config.yaml \
-  -rules-dir /tmp/rulekit-out \
-  -assert "$PWD/mihomo/config/rules/assertions.yaml"
+  --config /path/to/config.yaml \
+  --rules-dir /tmp/rulekit-out \
+  --assert "$PWD/mihomo/config/rules/assertions.yaml"
 
 # Compare baseline vs candidate routing, DNS bypass, and DNS policy
 bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- diff \
   -a /path/to/baseline.yaml \
   -b /path/to/candidate.yaml \
-  -rules-dir /tmp/rulekit-out
+  --rules-dir /tmp/rulekit-out
 
 # Launch local Workbench UI (http://127.0.0.1:8787/)
 (cd mihomo/config/tools/rulekit/web && pnpm install && pnpm build)
 bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- serve \
   -a /path/to/baseline.yaml \
   -b /path/to/candidate.yaml \
-  -rules-dir /tmp/rulekit-out \
-  -manifest "$PWD/mihomo/config/rules/manifest.yaml" \
-  -assertions "$PWD/mihomo/config/rules/assertions.yaml" \
-  -static "$PWD/mihomo/config/tools/rulekit/web/dist"
+  --rules-dir /tmp/rulekit-out \
+  --manifest "$PWD/mihomo/config/rules/manifest.yaml" \
+  --assertions "$PWD/mihomo/config/rules/assertions.yaml" \
+  --static "$PWD/mihomo/config/tools/rulekit/web/dist"
 ```
 
 ## Repository Structure & Development

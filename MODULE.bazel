@@ -190,6 +190,7 @@ use_repo(
     "com_github_metacubex_sing_tun",
     "com_github_miekg_dns",
     "com_github_sagernet_netlink",
+    "com_github_spf13_cobra",
     "com_github_tailscale_wireguard_go",
     "com_tailscale",
     "in_gopkg_yaml_v3",
