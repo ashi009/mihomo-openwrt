@@ -291,7 +291,6 @@ func evalAssertionsFile(snap *Snapshot, path string) ([]AssertionStatus, error) 
 	}
 	out := make([]AssertionStatus, 0, len(cases))
 	for _, c := range cases {
-		failures := Verify(snap, []Assertion{c})
 		res := Eval(snap, Query{
 			Host:            c.Host,
 			IP:              c.IP,
@@ -300,6 +299,7 @@ func evalAssertionsFile(snap *Snapshot, path string) ([]AssertionStatus, error) 
 			AllMatches:      true,
 			SelectOverrides: c.Select,
 		})
+		failures := checkAssertion(c, res)
 		out = append(out, AssertionStatus{
 			Assertion: c,
 			Passed:    len(failures) == 0,

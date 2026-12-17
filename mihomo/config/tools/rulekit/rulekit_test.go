@@ -836,3 +836,175 @@ rules:
 		t.Fatalf("unexpected sim response: %+v", simResp)
 	}
 }
+
+func TestLoadHTTPRuleProvidersFromRulesDir(t *testing.T) {
+	dir := t.TempDir()
+	rulesDir := filepath.Join(dir, "rules")
+	cacheDir := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	byPathIn := writeTestFile(t, dir, "by-path.txt", "+.bypath.example.com\n")
+	if _, err := Pack(PackOptions{
+		Inputs:    []PackInput{{Path: byPathIn, Format: "domain"}},
+		DomainOut: filepath.Join(rulesDir, "custom-name.mrs"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	byURLIn := writeTestFile(t, dir, "by-url.txt", "+.byurl.example.com\n")
+	if _, err := Pack(PackOptions{
+		Inputs:    []PackInput{{Path: byURLIn, Format: "domain"}},
+		DomainOut: filepath.Join(rulesDir, "from-url.mrs"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fallbackURL := "https://example.invalid/rules/fallback.mrs"
+	fallbackIn := writeTestFile(t, dir, "fallback.txt", "+.fallback.example.com\n")
+	if _, err := Pack(PackOptions{
+		Inputs:    []PackInput{{Path: fallbackIn, Format: "domain"}},
+		DomainOut: CachePath(cacheDir, fallbackURL),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify both path basename and URL basename resolve from RulesDir with CacheDir="".
+	cfgRulesDirOnly := writeTestFile(t, dir, "rulesdir-only.yaml", `
+mode: rule
+rule-providers:
+  ByPath:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://example.invalid/remote/unmatched.mrs
+    path: ruleset/custom-name.mrs
+  ByURL:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://example.invalid/remote/from-url.mrs?v=1#frag
+rules:
+  - RULE-SET,ByPath,REJECT
+  - RULE-SET,ByURL,DIRECT
+  - MATCH,DIRECT
+`)
+	snapRulesDir, err := LoadWithOptions(LoadOptions{
+		ConfigPath: cfgRulesDirOnly,
+		RulesDir:   rulesDir,
+	})
+	if err != nil {
+		t.Fatalf("LoadWithOptions with RulesDir failed: %v", err)
+	}
+	defer func() { _ = snapRulesDir.Close() }()
+
+	if got := Eval(snapRulesDir, Query{Host: "a.bypath.example.com"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected ByPath hit -> REJECT, got %q", got)
+	}
+	if got := Eval(snapRulesDir, Query{Host: "a.byurl.example.com"}).Match.Provider; got != "ByURL" {
+		t.Fatalf("expected ByURL hit -> provider ByURL, got %q", got)
+	}
+
+	// Verify fallback to CacheDir when absent from RulesDir.
+	cfgFallback := writeTestFile(t, dir, "fallback.yaml", `
+mode: rule
+rule-providers:
+  ByPath:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://example.invalid/remote/unmatched.mrs
+    path: ruleset/custom-name.mrs
+  CachedOnly:
+    type: http
+    behavior: domain
+    format: mrs
+    url: `+fallbackURL+`
+rules:
+  - RULE-SET,ByPath,REJECT
+  - RULE-SET,CachedOnly,REJECT
+  - MATCH,DIRECT
+`)
+	snapFallback, err := LoadWithOptions(LoadOptions{
+		ConfigPath: cfgFallback,
+		CacheDir:   cacheDir,
+		RulesDir:   rulesDir,
+	})
+	if err != nil {
+		t.Fatalf("LoadWithOptions with RulesDir + CacheDir fallback failed: %v", err)
+	}
+	defer func() { _ = snapFallback.Close() }()
+
+	if got := Eval(snapFallback, Query{Host: "a.fallback.example.com"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected CachedOnly fallback hit -> REJECT, got %q", got)
+	}
+}
+
+func TestPackSubtractPartialApexAndSubdomain(t *testing.T) {
+	dir := t.TempDir()
+	inFile := writeTestFile(t, dir, "in.txt", "+.a.example.com\n+.b.example.com\n")
+	exFile := writeTestFile(t, dir, "ex.txt", "a.example.com\n.b.example.com\n")
+	outMrs := filepath.Join(dir, "out.mrs")
+	exMrs := filepath.Join(dir, "ex.mrs")
+
+	if _, err := Pack(PackOptions{
+		Inputs:    []PackInput{{Path: exFile, Format: "domain"}},
+		DomainOut: exMrs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Pack(PackOptions{
+		Inputs:       []PackInput{{Path: inFile, Format: "domain"}},
+		ExcludePaths: []string{exFile},
+		DomainOut:    outMrs,
+	})
+	if err != nil {
+		t.Fatalf("Pack failed: %v", err)
+	}
+	if res.DomainCount != 2 {
+		t.Fatalf("expected 2 domain entries (.a.example.com, b.example.com), got %d", res.DomainCount)
+	}
+
+	cfgPath := writeTestFile(t, dir, "cfg.yaml", `
+mode: rule
+rule-providers:
+  Earlier:
+    type: file
+    behavior: domain
+    format: mrs
+    path: `+exMrs+`
+  Later:
+    type: file
+    behavior: domain
+    format: mrs
+    path: `+outMrs+`
+rules:
+  - RULE-SET,Earlier,DIRECT
+  - RULE-SET,Later,REJECT
+  - MATCH,DIRECT
+`)
+	snap, err := Load(cfgPath, "")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+
+	if got := Eval(snap, Query{Host: "a.example.com"}).FinalOutbound; got != "DIRECT" {
+		t.Fatalf("expected a.example.com -> DIRECT, got %q", got)
+	}
+	if got := Eval(snap, Query{Host: "sub.a.example.com"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected sub.a.example.com -> REJECT, got %q", got)
+	}
+	if got := Eval(snap, Query{Host: "b.example.com"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected b.example.com -> REJECT, got %q", got)
+	}
+	if got := Eval(snap, Query{Host: "sub.b.example.com"}).FinalOutbound; got != "DIRECT" {
+		t.Fatalf("expected sub.b.example.com -> DIRECT, got %q", got)
+	}
+
+	report := Audit(snap, AuditOptions{MaxSamples: 10})
+	if report.Summary.ShadowingPairs != 0 {
+		t.Fatalf("expected 0 shadowing pairs after subtraction, got %+v", report.Shadowing)
+	}
+}

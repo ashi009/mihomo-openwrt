@@ -26,10 +26,12 @@ sh_test(
         "$(location //mihomo)",
         "$(location :flclash.yaml)",
         "$(location :native.yaml)",
+        "$(location :native-mrs.yaml)",
     ],
     data = [
         ":flclash.yaml",
         ":native.yaml",
+        ":native-mrs.yaml",
         "//mihomo",
     ],
     target_compatible_with = ["@platforms//os:linux"],

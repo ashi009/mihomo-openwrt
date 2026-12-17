@@ -38,6 +38,6 @@ Keep boundaries strict between repo-global build infrastructure and Mihomo domai
   ```sh
   bazel build //mihomo/config/tools/rulekit/cmd/rulekit //mihomo/config:example
   bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit build -manifest mihomo/config/rules/manifest.yaml -out /tmp/rulekit-out
-  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit audit -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir /tmp/rulekit-out
+  bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit audit -strict -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir /tmp/rulekit-out
   bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit sim -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir /tmp/rulekit-out -assert mihomo/config/rules/assertions.yaml
   ```

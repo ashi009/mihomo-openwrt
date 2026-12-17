@@ -370,22 +370,36 @@ func rewriteProviders(rawCfg *config.RawConfig, cfgDir, cacheDir, rulesDir, stag
 		case "http":
 			rawURL, _ := mapping["url"].(string)
 			meta.URL = rawURL
-			if cacheDir == "" {
-				return nil, fmt.Errorf("rule-provider %q (%s) requires -cache directory", name, rawURL)
+			var resolvedPath string
+			if rulesDir != "" {
+				if rawPath, _ := mapping["path"].(string); rawPath != "" {
+					resolvedPath, _ = resolveRulesDirPath(rawPath, rulesDir)
+				}
+				if resolvedPath == "" {
+					if base := urlPathBase(rawURL); base != "" {
+						resolvedPath, _ = resolveRulesDirPath(base, rulesDir)
+					}
+				}
 			}
-			cached := CachePath(cacheDir, rawURL)
-			absCached, err := filepath.Abs(cached)
-			if err != nil {
-				return nil, err
-			}
-			if info, err := os.Stat(absCached); err != nil || info.IsDir() {
-				return nil, fmt.Errorf("cached file missing for rule-provider %q (%s): run fetch first (expected %s)", name, rawURL, absCached)
+			if resolvedPath == "" {
+				if cacheDir == "" {
+					return nil, fmt.Errorf("rule-provider %q (%s) requires -cache directory", name, rawURL)
+				}
+				cached := CachePath(cacheDir, rawURL)
+				absCached, err := filepath.Abs(cached)
+				if err != nil {
+					return nil, err
+				}
+				if info, err := os.Stat(absCached); err != nil || info.IsDir() {
+					return nil, fmt.Errorf("cached file missing for rule-provider %q (%s): run fetch first (expected %s)", name, rawURL, absCached)
+				}
+				resolvedPath = absCached
 			}
 			relStage := filepath.Join("providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
-			if err := os.Symlink(absCached, filepath.Join(stagingDir, relStage)); err != nil {
+			if err := os.Symlink(resolvedPath, filepath.Join(stagingDir, relStage)); err != nil {
 				return nil, err
 			}
-			meta.LocalPath = absCached
+			meta.LocalPath = resolvedPath
 			rewriteToFileProvider(mapping, relStage)
 		case "file":
 			rawPath, _ := mapping["path"].(string)
@@ -411,17 +425,39 @@ func rewriteProviders(rawCfg *config.RawConfig, cfgDir, cacheDir, rulesDir, stag
 	return metas, nil
 }
 
-func resolveFileProviderPath(rawPath, cfgDir, rulesDir string) (string, bool) {
-	candidates := make([]string, 0, 3)
-	if filepath.IsAbs(rawPath) {
-		candidates = append(candidates, rawPath)
-	} else {
-		candidates = append(candidates, filepath.Join(cfgDir, rawPath))
-		if rulesDir != "" {
-			candidates = append(candidates, filepath.Join(rulesDir, rawPath))
-			candidates = append(candidates, filepath.Join(rulesDir, filepath.Base(rawPath)))
-		}
+func urlPathBase(rawURL string) string {
+	s := rawURL
+	if q := strings.IndexAny(s, "?#"); q >= 0 {
+		s = s[:q]
 	}
+	idx := strings.LastIndex(s, "/")
+	if idx < 0 || idx+1 >= len(s) {
+		return ""
+	}
+	return s[idx+1:]
+}
+
+func resolveRulesDirPath(rawPath, rulesDir string) (string, bool) {
+	if rawPath == "" || rulesDir == "" {
+		return "", false
+	}
+	return firstExistingFile([]string{
+		filepath.Join(rulesDir, rawPath),
+		filepath.Join(rulesDir, filepath.Base(rawPath)),
+	})
+}
+
+func resolveFileProviderPath(rawPath, cfgDir, rulesDir string) (string, bool) {
+	if filepath.IsAbs(rawPath) {
+		return firstExistingFile([]string{rawPath})
+	}
+	if p, ok := firstExistingFile([]string{filepath.Join(cfgDir, rawPath)}); ok {
+		return p, true
+	}
+	return resolveRulesDirPath(rawPath, rulesDir)
+}
+
+func firstExistingFile(candidates []string) (string, bool) {
 	for _, c := range candidates {
 		abs, err := filepath.Abs(c)
 		if err != nil {

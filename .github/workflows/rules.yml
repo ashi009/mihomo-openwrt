@@ -36,7 +36,7 @@ jobs:
         run: |
           RULEKIT=bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit
           "$RULEKIT" build -manifest mihomo/config/rules/manifest.yaml -cache /tmp/rulekit-cache -out dist/rules
-          "$RULEKIT" audit -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules
+          "$RULEKIT" audit -strict -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules
           "$RULEKIT" sim -config bazel-bin/mihomo/config/native-mrs.yaml -rules-dir dist/rules -assert mihomo/config/rules/assertions.yaml
       - name: Publish rules branch
         run: |

@@ -72,7 +72,7 @@
   host: www.bilibili.com
   expect_target: 📺 哔哩哔哩
   expect_dns_bypass_direct: true
-  expect_dns_policy: rule-set:Bilibili
+  expect_dns_policy: rule-set:bilibili
 
 - name: tailscale-controlplane
   host: controlplane.tailscale.com
@@ -98,25 +98,25 @@
   host: www.baidu.com
   expect_target: 🎯 全球直连
   expect_dns_bypass_direct: true
-  expect_dns_policy: rule-set:DirectDomain
+  expect_dns_policy: rule-set:direct-domain
 
 - name: direct-qq
   host: www.qq.com
   expect_target: 🎯 全球直连
   expect_dns_bypass_direct: true
-  expect_dns_policy: rule-set:DirectDomain
+  expect_dns_policy: rule-set:direct-domain
 
 - name: direct-apple-cdn
   host: updates.cdn-apple.com
   expect_target: 🎯 全球直连
   expect_dns_bypass_direct: true
-  expect_dns_policy: rule-set:DirectDomain
+  expect_dns_policy: rule-set:direct-domain
 
 - name: direct-steam-cdn
   host: st.dl.bscstorage.net
   expect_target: 🎯 全球直连
   expect_dns_bypass_direct: true
-  expect_dns_policy: rule-set:DirectDomain
+  expect_dns_policy: rule-set:direct-domain
 
 - name: proxy-steam-community
   host: steamcommunity.com

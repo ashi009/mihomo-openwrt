@@ -2,6 +2,7 @@
 // Consumers supply private providers/nodes and any site-specific overrides.
 
 local mihomo = import 'mihomo/config/lib/mihomo.libsonnet';
+local rules = import 'mihomo/config/rules/rules.libsonnet';
 
 local acl4ssr = 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/';
 local quixotic = 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/refs/heads/ruleset/meta/';
@@ -112,13 +113,6 @@ local Profile = {
   local mrsMode = vars.mrsRulesDir != null || vars.mrsRulesBaseUrl != null,
   local hasExtraDirectDomains = std.length(vars.extraDirectDomains) > 0,
 
-  local mrsDomain(file) =
-    if vars.mrsRulesDir != null then mihomo.FileDomainSet { path: vars.mrsRulesDir + '/' + file }
-    else mihomo.DomainSet { url: vars.mrsRulesBaseUrl + '/' + file, path: 'ruleset/' + file },
-  local mrsIp(file) =
-    if vars.mrsRulesDir != null then mihomo.FileIpSet { path: vars.mrsRulesDir + '/' + file }
-    else mihomo.IpSet { url: vars.mrsRulesBaseUrl + '/' + file, path: 'ruleset/' + file },
-
   // ── service / routing target groups ───────────────────────────────────────
   local globalDirect = mihomo.Group { name: '🎯 全球直连', proxies: [mihomo.DIRECT, select, auto] },
   local tailscale = mihomo.Group { name: '🔗 Tailscale', proxies: [mihomo.DIRECT, hk, jp, sg, select] },
@@ -195,17 +189,10 @@ local Profile = {
       'log.tailscale.com',
       '+.tailscale.io',
     ] },
-    GoogleAI: mrsDomain('google-ai.mrs'),
-    AI: mrsDomain('ai.mrs'),
-    Netflix: mrsDomain('netflix.mrs'),
-    Bahamut: mrsDomain('bahamut.mrs'),
-    Bilibili: mrsDomain('bilibili.mrs'),
-    Reject: mrsDomain('reject.mrs'),
-    DirectDomain: mrsDomain('direct-domain.mrs'),
-    PrivateIP: mrsIp('private-ip.mrs'),
-    NetflixIP: mrsIp('netflix-ip.mrs'),
-    CNIP: mrsIp('cn-ip.mrs'),
-  },
+  } + rules.providers(
+    baseUrl=if vars.mrsRulesBaseUrl != null then vars.mrsRulesBaseUrl else rules.defaultBaseUrl,
+    dir=vars.mrsRulesDir,
+  ),
 
   local legacyRuleSets = {
       // Hand-maintained direct-access overrides (sites upstream rule-sets miss).
@@ -276,17 +263,17 @@ local Profile = {
   ] else []) + [
     { set: 'Tailscale', to: tailscale },
     { domainWildcard: 'derp*.tailscale.com', to: tailscale },
-    { set: 'GoogleAI', to: googleAI },
-    { set: 'AI', to: ai },
-    { set: 'Netflix', to: netflix },
-    { set: 'Bahamut', to: bahamut },
-    { set: 'Bilibili', to: bilibili },
-    { set: 'Reject', to: adblock },
-    { set: 'DirectDomain', to: globalDirect },
+    { set: 'google-ai', to: googleAI },
+    { set: 'ai', to: ai },
+    { set: 'netflix', to: netflix },
+    { set: 'bahamut', to: bahamut },
+    { set: 'bilibili', to: bilibili },
+    { set: 'reject', to: adblock },
+    { set: 'direct-domain', to: globalDirect },
     // Phase 2: pure IP-CIDR rules
-    { set: 'PrivateIP', to: globalDirect, noResolve: true },
-    { set: 'NetflixIP', to: netflix, noResolve: true },
-    { set: 'CNIP', to: globalDirect },
+    { set: 'private-ip', to: globalDirect, noResolve: true },
+    { set: 'netflix-ip', to: netflix, noResolve: true },
+    { set: 'cn-ip', to: globalDirect },
     // Phase 3: whitelist proxy fallback
     { match: select },
   ],
@@ -331,7 +318,7 @@ local Profile = {
   mihomo_:: mihomo.Config {
     apiTlsAddress: vars.apiTlsAddress,
     localProxyPort: vars.localProxyPort,
-    domesticRuleSets: if mrsMode then ['Bilibili', 'DirectDomain'] else ['cn-domain'],
+    domesticRuleSets: if mrsMode then ['bilibili', 'direct-domain'] else ['cn-domain'],
     remoteNameservers: vars.remoteNameservers,
     lanNameservers: vars.lanNameservers,
     fakeIpBypassDomains: ['*', '+.lan', '+.local', '+.market.xiaomi.com', '+.ts.net'] + vars.extraFakeIpBypassDomains,
@@ -378,6 +365,7 @@ local Native = Profile {
 };
 
 {
+  defaultMrsRulesBaseUrl:: rules.defaultBaseUrl,
   Profile:: Profile,
   FlClash:: FlClash,
   Native:: Native,

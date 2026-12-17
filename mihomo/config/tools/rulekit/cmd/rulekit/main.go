@@ -297,6 +297,7 @@ func runAudit(args []string) int {
 	cacheDir := fs.String("cache", defaultCacheDir(), "cache directory for remote rule-providers")
 	rulesDir := fs.String("rules-dir", "", "optional directory containing local .mrs files")
 	maxSamples := fs.Int("max-samples", 20, "max samples per finding")
+	strict := fs.Bool("strict", false, "exit non-zero if shadowing, DNS-bypass barriers, or classical providers are found")
 	asJSON := fs.Bool("json", false, "output JSON")
 	_ = fs.Parse(args)
 
@@ -316,8 +317,15 @@ func runAudit(args []string) int {
 	defer func() { _ = snap.Close() }()
 
 	report := rulekit.Audit(snap, rulekit.AuditOptions{MaxSamples: *maxSamples})
+	hasViolations := report.Summary.ShadowingPairs > 0 || report.Summary.DNSBypassBlocked > 0 || report.Summary.NonMRSProviders > 0
 	if *asJSON {
-		return writeJSON(report)
+		if code := writeJSON(report); code != 0 {
+			return code
+		}
+		if *strict && hasViolations {
+			return 1
+		}
+		return 0
 	}
 
 	s := report.Summary
@@ -353,6 +361,9 @@ func runAudit(args []string) int {
 		if len(p.UnsupportedSamples) > 0 {
 			fmt.Printf("    unsupported samples: %s\n", strings.Join(p.UnsupportedSamples, "; "))
 		}
+	}
+	if *strict && hasViolations {
+		return 1
 	}
 	return 0
 }

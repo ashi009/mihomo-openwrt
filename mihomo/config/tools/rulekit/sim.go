@@ -160,44 +160,50 @@ func Verify(snap *Snapshot, cases []Assertion) []AssertionFailure {
 			Network:         c.Network,
 			SelectOverrides: c.Select,
 		}, true)
-		name := c.Name
-		if name == "" {
-			name = c.Host
-		}
-		if c.ExpectTarget != "" && res.Match.Target != c.ExpectTarget {
-			failures = append(failures, AssertionFailure{
-				Name: name, Host: c.Host, Field: "target", Want: c.ExpectTarget, Got: res.Match.Target,
-			})
-		}
-		if c.ExpectFinal != "" && res.FinalOutbound != c.ExpectFinal {
-			failures = append(failures, AssertionFailure{
-				Name: name, Host: c.Host, Field: "final_outbound", Want: c.ExpectFinal, Got: res.FinalOutbound,
-			})
-		}
-		if c.ExpectProvider != "" && res.Match.Provider != c.ExpectProvider {
-			failures = append(failures, AssertionFailure{
-				Name: name, Host: c.Host, Field: "provider", Want: c.ExpectProvider, Got: res.Match.Provider,
-			})
-		}
-		if c.ExpectDNSBypassDirect != nil && res.DNSBypassDirect != *c.ExpectDNSBypassDirect {
-			failures = append(failures, AssertionFailure{
-				Name: name, Host: c.Host, Field: "dns_bypass_direct",
-				Want: fmt.Sprintf("%t", *c.ExpectDNSBypassDirect),
-				Got:  fmt.Sprintf("%t", res.DNSBypassDirect),
-			})
-		}
-		if c.ExpectDNSBypassDecided != nil && res.DNSBypassDecided != *c.ExpectDNSBypassDecided {
-			failures = append(failures, AssertionFailure{
-				Name: name, Host: c.Host, Field: "dns_bypass_decided",
-				Want: fmt.Sprintf("%t", *c.ExpectDNSBypassDecided),
-				Got:  fmt.Sprintf("%t", res.DNSBypassDecided),
-			})
-		}
-		if c.ExpectDNSPolicy != "" && res.DNSPolicy != c.ExpectDNSPolicy {
-			failures = append(failures, AssertionFailure{
-				Name: name, Host: c.Host, Field: "dns_policy", Want: c.ExpectDNSPolicy, Got: res.DNSPolicy,
-			})
-		}
+		failures = append(failures, checkAssertion(c, res)...)
+	}
+	return failures
+}
+
+func checkAssertion(c Assertion, res Result) []AssertionFailure {
+	name := c.Name
+	if name == "" {
+		name = c.Host
+	}
+	var failures []AssertionFailure
+	if c.ExpectTarget != "" && res.Match.Target != c.ExpectTarget {
+		failures = append(failures, AssertionFailure{
+			Name: name, Host: c.Host, Field: "target", Want: c.ExpectTarget, Got: res.Match.Target,
+		})
+	}
+	if c.ExpectFinal != "" && res.FinalOutbound != c.ExpectFinal {
+		failures = append(failures, AssertionFailure{
+			Name: name, Host: c.Host, Field: "final_outbound", Want: c.ExpectFinal, Got: res.FinalOutbound,
+		})
+	}
+	if c.ExpectProvider != "" && res.Match.Provider != c.ExpectProvider {
+		failures = append(failures, AssertionFailure{
+			Name: name, Host: c.Host, Field: "provider", Want: c.ExpectProvider, Got: res.Match.Provider,
+		})
+	}
+	if c.ExpectDNSBypassDirect != nil && res.DNSBypassDirect != *c.ExpectDNSBypassDirect {
+		failures = append(failures, AssertionFailure{
+			Name: name, Host: c.Host, Field: "dns_bypass_direct",
+			Want: fmt.Sprintf("%t", *c.ExpectDNSBypassDirect),
+			Got:  fmt.Sprintf("%t", res.DNSBypassDirect),
+		})
+	}
+	if c.ExpectDNSBypassDecided != nil && res.DNSBypassDecided != *c.ExpectDNSBypassDecided {
+		failures = append(failures, AssertionFailure{
+			Name: name, Host: c.Host, Field: "dns_bypass_decided",
+			Want: fmt.Sprintf("%t", *c.ExpectDNSBypassDecided),
+			Got:  fmt.Sprintf("%t", res.DNSBypassDecided),
+		})
+	}
+	if c.ExpectDNSPolicy != "" && res.DNSPolicy != c.ExpectDNSPolicy {
+		failures = append(failures, AssertionFailure{
+			Name: name, Host: c.Host, Field: "dns_policy", Want: c.ExpectDNSPolicy, Got: res.DNSPolicy,
+		})
 	}
 	return failures
 }

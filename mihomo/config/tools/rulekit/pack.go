@@ -100,10 +100,9 @@ func Pack(opts PackOptions) (PackResult, error) {
 
 	filteredDomains := make([]string, 0, len(collected.domains))
 	for _, d := range collected.domains {
-		if excludeDomains != nil && isDomainExcluded(excludeDomains, d) {
-			continue
+		if kept, ok := subtractDomain(excludeDomains, d); ok {
+			filteredDomains = append(filteredDomains, kept)
 		}
-		filteredDomains = append(filteredDomains, d)
 	}
 	prunedDomains := minimizeDomains(filteredDomains)
 
@@ -331,6 +330,31 @@ func recordDropped(out *parsedPackSet, tp, raw string, maxSamples int) {
 	if len(out.droppedSamples) < maxSamples {
 		out.droppedSamples = append(out.droppedSamples, raw)
 	}
+}
+
+func subtractDomain(excludeSet *trie.DomainSet, pattern string) (string, bool) {
+	if excludeSet == nil {
+		return pattern, true
+	}
+	if strings.HasPrefix(pattern, "+.") {
+		base := pattern[2:]
+		apexExcluded := excludeSet.Has(base)
+		subExcluded := excludeSet.Has("rulekit-probe." + base)
+		switch {
+		case apexExcluded && subExcluded:
+			return "", false
+		case apexExcluded:
+			return "." + base, true
+		case subExcluded:
+			return base, true
+		default:
+			return pattern, true
+		}
+	}
+	if isDomainExcluded(excludeSet, pattern) {
+		return "", false
+	}
+	return pattern, true
 }
 
 func isDomainExcluded(excludeSet *trie.DomainSet, pattern string) bool {

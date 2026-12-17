@@ -156,6 +156,7 @@ func CertPair(ctx context.Context, serverName string) (certPEM, keyPEM []byte, e
 	if !strings.Contains(name, ".") {
 		if nm := s.backend.NetMapNoPeers(); nm != nil {
 			for _, d := range nm.DNS.CertDomains {
+				d = strings.ToLower(d)
 				if len(d) > len(name)+1 && strings.HasPrefix(d, name) && d[len(name)] == '.' {
 					name = d
 					break

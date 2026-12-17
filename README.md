@@ -51,11 +51,11 @@ See [`mihomo/config/example.jsonnet`](mihomo/config/example.jsonnet) (`bazel bui
 
 #### Prebuilt `.mrs` Rule Distribution
 
-Setting `mrsRulesBaseUrl` in your private Jsonnet config consumes precompiled `.mrs` rule-sets published daily to the [`rules`](../../tree/rules) branch:
+Setting `mrsRulesBaseUrl:: profile.defaultMrsRulesBaseUrl` (or a custom mirror URL) in your private Jsonnet config consumes precompiled `.mrs` rule-sets published daily to the [`rules`](../../tree/rules) branch:
 
 ```jsonnet
 local Native = profile.Native + Private {
-  mrsRulesBaseUrl:: 'https://cdn.jsdelivr.net/gh/ashi009/mihomo-openwrt@rules',
+  mrsRulesBaseUrl:: profile.defaultMrsRulesBaseUrl, // https://cdn.jsdelivr.net/gh/ashi009/mihomo-openwrt@rules
 };
 ```
 
@@ -88,6 +88,7 @@ bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- build \
 
 # Audit shadowing, DNS-bypass barriers, and classical providers
 bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- audit \
+  -strict \
   -config /path/to/config.yaml \
   -rules-dir /tmp/rulekit-out
 

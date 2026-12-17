@@ -4,5 +4,8 @@ jsonnet_library(
     name = "profile",
     srcs = ["profile.libsonnet"],
     visibility = ["//visibility:public"],
-    deps = ["//mihomo/config/lib:mihomo"],
+    deps = [
+        "//mihomo/config/lib:mihomo",
+        "//mihomo/config/rules:rules",
+    ],
 )
