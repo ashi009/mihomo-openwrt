@@ -1,0 +1,9 @@
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
+
+jsonnet_library(
+    name = "rules",
+    srcs = ["rules.libsonnet"],
+    data = ["manifest.yaml"],
+    visibility = ["//visibility:public"],
+    deps = ["//mihomo/config/lib:mihomo"],
+)

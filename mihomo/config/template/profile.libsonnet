@@ -2,6 +2,7 @@
 // Consumers supply private providers/nodes and any site-specific overrides.
 
 local mihomo = import 'mihomo/config/lib/mihomo.libsonnet';
+local rules = import 'mihomo/config/rules/rules.libsonnet';
 
 local acl4ssr = 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/';
 local quixotic = 'https://raw.githubusercontent.com/QuixoticHeart/rule-set/refs/heads/ruleset/meta/';
@@ -29,6 +30,9 @@ local Profile = {
   emergencyFilter:: '(?i)🆘|应急|emergency',
   extraFakeIpBypassDomains:: [],
   extraDirectRules:: [],
+  mrsRulesDir:: null,
+  mrsRulesBaseUrl:: null,
+  extraDirectDomains:: [],
 
   local latencyGroup =
     if vars.useSmart then mihomo.SmartGroup
@@ -106,11 +110,14 @@ local Profile = {
   local aiMenu = [jp, us, sg, tw, kr, aiUnlock],
   local googleAIMenu = [aiUnlock, us, jp, sg, tw, kr],
 
+  local mrsMode = vars.mrsRulesDir != null || vars.mrsRulesBaseUrl != null,
+  local hasExtraDirectDomains = std.length(vars.extraDirectDomains) > 0,
+
   // ── service / routing target groups ───────────────────────────────────────
   local globalDirect = mihomo.Group { name: '🎯 全球直连', proxies: [mihomo.DIRECT, select, auto] },
   local tailscale = mihomo.Group { name: '🔗 Tailscale', proxies: [mihomo.DIRECT, hk, jp, sg, select] },
   local telegram = app('📲 电报消息'),
-  local ai = mihomo.Group { name: '💬 Ai平台', proxies: aiMenu },
+  local ai = mihomo.Group { name: if mrsMode then '💬 AI' else '💬 Ai平台', proxies: aiMenu },
   local googleAI = mihomo.Group { name: '💬 Google AI', proxies: googleAIMenu },
   local youtube = app('📹 油管视频'),
   local netflix = app('🎥 奈飞视频', head=[netflixNode]),
@@ -129,56 +136,78 @@ local Profile = {
   local appPurify = mihomo.Group { name: '🍃 应用净化', proxies: [mihomo.REJECT, mihomo.DIRECT] },
   local fish = mihomo.Group { name: '🐟 漏网之鱼', proxies: [select, auto, mihomo.DIRECT] + regions + [manual] },
 
-  mihomo_:: mihomo.Config {
-    apiTlsAddress: vars.apiTlsAddress,
-    localProxyPort: vars.localProxyPort,
-    domesticRuleSets: ['cn-domain'],
-    remoteNameservers: vars.remoteNameservers,
-    lanNameservers: vars.lanNameservers,
-    fakeIpBypassDomains: ['*', '+.lan', '+.local', '+.market.xiaomi.com', '+.ts.net'] + vars.extraFakeIpBypassDomains,
-    excludeTunCidrs: vars.excludeTunCidrs,
-    skipSniffDomains: ['Mijia Cloud', '+.push.apple.com'],
-    capture: vars.captureConfig,
-    tailnet: vars.tailnetConfig,
+  local mrsGroups = [
+    select,
+  ] + emergencyGroups + (if hasEmergencyProvider then [subscriptionDownload] else []) + [
+    manual,
+    auto,
+    googleAI,
+    ai,
+    aiUnlock,
+    netflix,
+    bahamut,
+    bilibili,
+    tailscale,
+    adblock,
+    globalDirect,
+  ] + regions + [netflixNode],
 
-    providers: regularProviders + emergencyProviders + vars.aiExtraProviders,
+  local legacyGroups = [
+    select,
+  ] + emergencyGroups + (if hasEmergencyProvider then [subscriptionDownload] else []) + [
+    manual,
+    auto,
+    telegram,
+    ai,
+    googleAI,
+    aiUnlock,
+    youtube,
+    netflix,
+    bahamut,
+    bilibili,
+    proxyMedia,
+    chinaMedia,
+    fcm,
+    bing,
+    oneDrive,
+    microsoft,
+    apple,
+    game,
+    netease,
+    globalDirect,
+    tailscale,
+    adblock,
+    appPurify,
+    fish,
+  ] + regions + [netflixNode],
 
-    groups: [
-      select,
-    ] + emergencyGroups + (if hasEmergencyProvider then [subscriptionDownload] else []) + [
-      manual,
-      auto,
-      telegram,
-      ai,
-      googleAI,
-      aiUnlock,
-      youtube,
-      netflix,
-      bahamut,
-      bilibili,
-      proxyMedia,
-      chinaMedia,
-      fcm,
-      bing,
-      oneDrive,
-      microsoft,
-      apple,
-      game,
-      netease,
-      globalDirect,
-      tailscale,
-      adblock,
-      appPurify,
-      fish,
-    ] + regions + [netflixNode],
+  local generatedMrsProviders = rules.providers(
+    baseUrl=if vars.mrsRulesBaseUrl != null then vars.mrsRulesBaseUrl else rules.defaultBaseUrl,
+    dir=vars.mrsRulesDir,
+  ),
+  assert !mrsMode || std.length(vars.extraDirectRules) == 0 : 'extraDirectRules is not used in .mrs mode; use extraDirectDomains instead',
+  assert !std.objectHas(generatedMrsProviders, 'Direct') && !std.objectHas(generatedMrsProviders, 'Tailscale') : 'manifest set name collides with reserved Direct/Tailscale provider',
 
-    ruleSets: {
+  local mrsRuleSets = (if hasExtraDirectDomains then {
+    Direct: mihomo.InlineDomainSet { payload: vars.extraDirectDomains },
+  } else {}) + {
+    Tailscale: mihomo.InlineDomainSet { payload: [
+      'controlplane.tailscale.com',
+      'log.tailscale.com',
+      '+.tailscale.io',
+    ] },
+  } + generatedMrsProviders,
+
+  local legacyRuleSets = {
       // Hand-maintained direct-access overrides (sites upstream rule-sets miss).
       Direct: mihomo.InlineRuleSet { payload: [
         'DOMAIN-SUFFIX,ts.net',
       ] + vars.extraDirectRules },
+      // Keep client control/relay direct without catching tailscale.com or login.tailscale.com.
       Tailscale: mihomo.InlineRuleSet { payload: [
-        'DOMAIN-SUFFIX,tailscale.com',
+        'DOMAIN,controlplane.tailscale.com',
+        'DOMAIN-WILDCARD,derp*.tailscale.com',
+        'DOMAIN,log.tailscale.com',
         'DOMAIN-SUFFIX,tailscale.io',
       ] },
       GoogleAI: mihomo.InlineRuleSet { payload: [
@@ -230,7 +259,30 @@ local Profile = {
       'cn-ip': mihomo.IpSet { url: quixotic + 'ipcidr/cn.mrs' },
     },
 
-    routing: [
+  local mrsRouting = [
+    // Phase 1: pure domain rules (full MatchDomainDirect evaluation)
+    { domainSuffix: 'ts.net', to: globalDirect },
+  ] + (if hasExtraDirectDomains then [
+    { set: 'Direct', to: globalDirect },
+  ] else []) + [
+    { set: 'Tailscale', to: tailscale },
+    { domainWildcard: 'derp*.tailscale.com', to: tailscale },
+    { set: 'google-ai', to: googleAI },
+    { set: 'ai', to: ai },
+    { set: 'netflix', to: netflix },
+    { set: 'bahamut', to: bahamut },
+    { set: 'bilibili', to: bilibili },
+    { set: 'reject', to: adblock },
+    { set: 'direct-domain', to: globalDirect },
+    // Phase 2: pure IP-CIDR rules
+    { set: 'private-ip', to: globalDirect, noResolve: true },
+    { set: 'netflix-ip', to: netflix, noResolve: true },
+    { set: 'cn-ip', to: globalDirect },
+    // Phase 3: whitelist proxy fallback
+    { match: select },
+  ],
+
+  local legacyRouting = [
       { set: 'GoogleAI', to: googleAI },
       { set: 'Direct', to: globalDirect },
       { set: 'Tailscale', to: tailscale },
@@ -266,6 +318,23 @@ local Profile = {
       { set: 'cn-ip', to: globalDirect },
       { match: fish },
     ],
+
+  mihomo_:: mihomo.Config {
+    apiTlsAddress: vars.apiTlsAddress,
+    localProxyPort: vars.localProxyPort,
+    domesticRuleSets: if mrsMode then ['bilibili', 'direct-domain'] else ['cn-domain'],
+    remoteNameservers: vars.remoteNameservers,
+    lanNameservers: vars.lanNameservers,
+    fakeIpBypassDomains: ['*', '+.lan', '+.local', '+.market.xiaomi.com', '+.ts.net'] + vars.extraFakeIpBypassDomains,
+    excludeTunCidrs: vars.excludeTunCidrs,
+    skipSniffDomains: ['Mijia Cloud', '+.push.apple.com'],
+    capture: vars.captureConfig,
+    tailnet: vars.tailnetConfig,
+
+    providers: regularProviders + emergencyProviders + vars.aiExtraProviders,
+    groups: if mrsMode then mrsGroups else legacyGroups,
+    ruleSets: if mrsMode then mrsRuleSets else legacyRuleSets,
+    routing: if mrsMode then mrsRouting else legacyRouting,
   },
 };
 
@@ -284,7 +353,7 @@ local Native = Profile {
   tailnetConfig:: mihomo.Tailnet { advertiseInterfaces: vars.lanInterfaces },
   captureConfig:: mihomo.NativeCapture {
     lanInterfaces: vars.lanInterfaces,
-    routeExcludeSets: ['cn-ip'],
+    routeExcludeSets: if vars.mrsRulesDir != null || vars.mrsRulesBaseUrl != null then [] else ['cn-ip'],
     dashboard: false,
     mtu: 1420,
     rejectForeignUdpPorts: [443, 8443],
@@ -300,6 +369,7 @@ local Native = Profile {
 };
 
 {
+  defaultMrsRulesBaseUrl:: rules.defaultBaseUrl,
   Profile:: Profile,
   FlClash:: FlClash,
   Native:: Native,

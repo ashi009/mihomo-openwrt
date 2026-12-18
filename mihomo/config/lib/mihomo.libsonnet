@@ -188,11 +188,13 @@ local RuleSet = {
   behavior: 'classical',
   format: 'text',
   interval: defaultRefreshInterval,
+  path: null,
 
   mihomo_:: ruleApi.RuleProvider {
     type: 'http',
     url: vars.url,
     interval: vars.interval,
+    path: vars.path,
     behavior: vars.behavior,
     format: vars.format,
   },
@@ -219,6 +221,35 @@ local InlineRuleSet = {
     behavior: vars.behavior,
     payload: vars.payload,
   },
+};
+
+local InlineDomainSet = InlineRuleSet {
+  behavior: 'domain',
+};
+
+local FileRuleSet = {
+  local vars = self,
+
+  path: error "'path' is required",
+  behavior: 'classical',
+  format: 'mrs',
+
+  mihomo_:: ruleApi.RuleProvider {
+    type: 'file',
+    path: vars.path,
+    behavior: vars.behavior,
+    format: vars.format,
+  },
+};
+
+local FileDomainSet = FileRuleSet {
+  behavior: 'domain',
+  format: 'mrs',
+};
+
+local FileIpSet = FileRuleSet {
+  behavior: 'ipcidr',
+  format: 'mrs',
 };
 
 local Tailnet = {
@@ -343,13 +374,20 @@ local NativeCapture = {
 };
 
 local renderRule(r) =
-  assert std.objectHas(r, 'match') || std.objectHas(r, 'set') : 'routing entry must define match or set';
+  assert std.objectHas(r, 'match') || std.objectHas(r, 'set') || std.objectHas(r, 'domainSuffix') || std.objectHas(r, 'domainWildcard') :
+         'routing entry must define match, set, domainSuffix, or domainWildcard';
   if std.objectHas(r, 'match') then
     assert isTargetRef(r.match) : 'routing.match must be a group object or mihomo.DIRECT/REJECT';
     'MATCH,' + refName(r.match)
+  else if std.objectHas(r, 'domainSuffix') then
+    assert isTargetRef(r.to) : 'routing.to must be a group object or mihomo.DIRECT/REJECT';
+    'DOMAIN-SUFFIX,%s,%s' % [r.domainSuffix, refName(r.to)]
+  else if std.objectHas(r, 'domainWildcard') then
+    assert isTargetRef(r.to) : 'routing.to must be a group object or mihomo.DIRECT/REJECT';
+    'DOMAIN-WILDCARD,%s,%s' % [r.domainWildcard, refName(r.to)]
   else
     assert isTargetRef(r.to) : 'routing.to must be a group object or mihomo.DIRECT/REJECT';
-    'RULE-SET,%s,%s' % [r.set, refName(r.to)];
+    'RULE-SET,%s,%s' % [r.set, refName(r.to)] + (if std.get(r, 'noResolve', false) then ',no-resolve' else '');
 
 local Config = {
   local vars = self,
@@ -515,6 +553,10 @@ local manifestYaml(a) = std.manifestYamlDoc(
   DomainSet:: DomainSet,
   IpSet:: IpSet,
   InlineRuleSet:: InlineRuleSet,
+  InlineDomainSet:: InlineDomainSet,
+  FileRuleSet:: FileRuleSet,
+  FileDomainSet:: FileDomainSet,
+  FileIpSet:: FileIpSet,
   Tailnet:: Tailnet,
   NativeCapture:: NativeCapture,
   Config:: Config,
