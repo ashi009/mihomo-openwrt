@@ -379,7 +379,17 @@ func auditNonMRS(snap *Snapshot, maxSamples int) []ProviderMRSStatus {
 	var out []ProviderMRSStatus
 	for _, name := range sortedKeys(snap.Providers) {
 		meta := snap.Providers[name]
+		if meta.OriginalType == "inline" || (meta.Behavior != P.Classical && meta.Format == P.MrsRule) {
+			continue
+		}
 		if meta.Behavior != P.Classical {
+			total := len(meta.DomainEntries) + len(meta.IPCidrEntries)
+			out = append(out, ProviderMRSStatus{
+				Name:           name,
+				TotalRules:     total,
+				Classification: "non_mrs_" + strings.ToLower(meta.Behavior.String()) + "_" + strings.ToLower(meta.Format.String()),
+				TypeCounts:     map[string]int{meta.Format.String(): total},
+			})
 			continue
 		}
 		typeCounts := make(map[string]int)

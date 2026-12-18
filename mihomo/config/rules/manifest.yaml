@@ -77,38 +77,24 @@ sets:
     inputs:
       - geosite-ai
       - quixotic-ai
-    excludes:
-      - google-ai
 
   - name: netflix
     behavior: domain
     intent: Netflix streaming domains with dedicated region selector
     inputs:
       - geosite-netflix
-    excludes:
-      - google-ai
-      - ai
 
   - name: bahamut
     behavior: domain
     intent: Bahamut streaming domains routed via Taiwan nodes by default
     inputs:
       - geosite-bahamut
-    excludes:
-      - google-ai
-      - ai
-      - netflix
 
   - name: bilibili
     behavior: domain
     intent: Bilibili domains routed direct by default with TW/HK fallback option
     inputs:
       - geosite-bilibili
-    excludes:
-      - google-ai
-      - ai
-      - netflix
-      - bahamut
 
   - name: reject
     behavior: domain
@@ -117,12 +103,6 @@ sets:
       - geosite-ads
       - anti-ad
       - awavenue-ads
-    excludes:
-      - google-ai
-      - ai
-      - netflix
-      - bahamut
-      - bilibili
     exclude_inline:
       - '+.crl.microsoft.com' # Windows / TLS certificate revocation list (false positive in anti-AD)
 
@@ -135,13 +115,6 @@ sets:
       - geosite-microsoft-cn
       - geosite-steam-cn
       - quixotic-cn-domain
-    excludes:
-      - google-ai
-      - ai
-      - netflix
-      - bahamut
-      - bilibili
-      - reject
 
   - name: private-ip
     behavior: ipcidr

@@ -3,11 +3,12 @@ import { ArrowRight, Search } from "lucide-react";
 import { FlowSankey, type FlowSelection } from "@/components/FlowSankey";
 import { Input } from "@/components/ui/input";
 import { Table, TableRegion } from "@/components/ui/table";
-import type { AuditReport, DiffReport, TransitionBucket } from "@/types/rulekit";
+import type { AuditReport, DiffReport, SimRequest, TransitionBucket } from "@/types/rulekit";
 import {
   classifyRouteTone,
   formatNumber,
   isOutboundChanged,
+  toProbeSimRequest,
   toneColorVar,
 } from "@/lib/semantics";
 
@@ -21,7 +22,7 @@ interface DiffViewProps {
   auditB: AuditReport;
   nameA?: string;
   nameB: string;
-  onSimulateHost: (host: string) => void;
+  onSimulate: (query: SimRequest) => void;
 }
 
 export function DiffView({
@@ -30,7 +31,7 @@ export function DiffView({
   auditB,
   nameA,
   nameB,
-  onSimulateHost,
+  onSimulate,
 }: DiffViewProps) {
   const [plane, setPlane] = useState<DiffPlane>("route");
   const [scope, setScope] = useState<ProbeScope>("baseline");
@@ -120,9 +121,9 @@ export function DiffView({
           tone={auditB.summary.shadowing_pairs === 0 ? "direct" : "warn"}
         />
         <MetricCell
-          label="DNS Bypass 直连"
-          value={`0 → ${formatNumber(bypassDirectCount)}`}
-          sub="内核 @dns4_direct 可达"
+          label="新增内核直连"
+          value={`+${formatNumber(bypassDirectCount)}`}
+          sub="较 Baseline 新增 direct"
           tone="direct"
         />
         <MetricCell
@@ -300,7 +301,7 @@ export function DiffView({
                           <button
                             key={s}
                             type="button"
-                            onClick={() => onSimulateHost(s)}
+                            onClick={() => onSimulate(toProbeSimRequest(s))}
                             className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--foreground)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer transition-[border-color,color] duration-150"
                           >
                             {s}

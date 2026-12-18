@@ -5,3 +5,4 @@ __pycache__/
 mihomo/config/tools/rulekit/web/node_modules/
 mihomo/config/tools/rulekit/web/dist/
 *.tsbuildinfo
+secrets/

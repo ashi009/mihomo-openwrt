@@ -10,11 +10,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/metacubex/mihomo/component/cidr"
 	"github.com/metacubex/mihomo/component/trie"
 	P "github.com/metacubex/mihomo/constant/provider"
 	RC "github.com/metacubex/mihomo/rules/common"
 	RP "github.com/metacubex/mihomo/rules/provider"
+	"go4.org/netipx"
 	"gopkg.in/yaml.v3"
 )
 
@@ -69,8 +69,9 @@ func pack(opts packOptions) (packResult, error) {
 		}
 	}
 
-	var excludeDomains *trie.DomainSet
-	var excludeIPs *cidr.IpCidrSet
+	var excludeDomains map[string]struct{}
+	var excludeDomainList []string
+	var excludeIPs []netip.Prefix
 	if len(opts.ExcludePaths) > 0 {
 		ex := parsedPackSet{droppedCounts: make(map[string]int)}
 		for _, p := range opts.ExcludePaths {
@@ -79,47 +80,47 @@ func pack(opts packOptions) (packResult, error) {
 			}
 		}
 		if len(ex.domains) > 0 {
-			var b trie.DomainSetBuilder
+			excludeDomains = make(map[string]struct{}, len(ex.domains))
 			for _, d := range ex.domains {
-				_ = b.Insert(d)
+				excludeDomains[d] = struct{}{}
 			}
-			excludeDomains = b.Build()
+			excludeDomainList = ex.domains
 		}
-		if len(ex.ips) > 0 {
-			excludeIPs = cidr.NewIpCidrSet()
-			for _, p := range ex.ips {
-				_ = excludeIPs.AddIpCidr(p)
-			}
-			_ = excludeIPs.Merge()
-		}
+		excludeIPs = ex.ips
 	}
 
 	filteredDomains := make([]string, 0, len(collected.domains))
 	for _, d := range collected.domains {
-		if kept, ok := subtractDomain(excludeDomains, d); ok {
+		if kept, ok := subtractDomainExact(excludeDomains, d); ok {
 			filteredDomains = append(filteredDomains, kept)
 		}
 	}
 	prunedDomains := minimizeDomains(filteredDomains)
 
-	ipSet := cidr.NewIpCidrSet()
+	if opts.DomainOut != "" {
+		if err := verifyExcludedDomainsAbsent(prunedDomains, excludeDomainList); err != nil {
+			return packResult{}, err
+		}
+	}
+
+	var ipBuilder netipx.IPSetBuilder
 	rawIPCount := 0
 	for _, p := range collected.ips {
-		if excludeIPs != nil && isPrefixExcluded(excludeIPs, p) {
-			continue
-		}
-		if err := ipSet.AddIpCidr(p); err == nil {
-			rawIPCount++
-		}
+		ipBuilder.AddPrefix(p)
+		rawIPCount++
 	}
-	if err := ipSet.Merge(); err != nil {
-		return packResult{}, fmt.Errorf("merge ipcidrs: %w", err)
+	for _, p := range excludeIPs {
+		ipBuilder.RemovePrefix(p)
 	}
-	var mergedIPs []string
-	ipSet.Foreach(func(p netip.Prefix) bool {
+	ipSet, err := ipBuilder.IPSet()
+	if err != nil {
+		return packResult{}, fmt.Errorf("build ipset: %w", err)
+	}
+	prefixes := ipSet.Prefixes()
+	mergedIPs := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
 		mergedIPs = append(mergedIPs, p.String())
-		return true
-	})
+	}
 
 	if opts.DomainOut != "" {
 		if len(prunedDomains) == 0 {
@@ -138,12 +139,16 @@ func pack(opts packOptions) (packResult, error) {
 		}
 	}
 
+	ipMerged := rawIPCount - len(mergedIPs)
+	if ipMerged < 0 {
+		ipMerged = 0
+	}
 	res := packResult{
 		InputEntries:   collected.totalEntries,
 		DomainCount:    len(prunedDomains),
 		DomainPruned:   len(filteredDomains) - len(prunedDomains),
 		IPCount:        len(mergedIPs),
-		IPMerged:       rawIPCount - len(mergedIPs),
+		IPMerged:       ipMerged,
 		DroppedSamples: collected.droppedSamples,
 	}
 	if len(collected.droppedCounts) > 0 {
@@ -328,14 +333,17 @@ func recordDropped(out *parsedPackSet, tp, raw string, maxSamples int) {
 	}
 }
 
-func subtractDomain(excludeSet *trie.DomainSet, pattern string) (string, bool) {
-	if excludeSet == nil {
+func subtractDomainExact(excluded map[string]struct{}, pattern string) (string, bool) {
+	if len(excluded) == 0 {
 		return pattern, true
+	}
+	if _, ok := excluded[pattern]; ok || isCoveredByBroaderDomain(pattern, excluded) {
+		return "", false
 	}
 	if strings.HasPrefix(pattern, "+.") {
 		base := pattern[2:]
-		apexExcluded := excludeSet.Has(base)
-		subExcluded := excludeSet.Has("rulekit-probe." + base)
+		_, apexExcluded := excluded[base]
+		_, subExcluded := excluded["."+base]
 		switch {
 		case apexExcluded && subExcluded:
 			return "", false
@@ -343,53 +351,30 @@ func subtractDomain(excludeSet *trie.DomainSet, pattern string) (string, bool) {
 			return "." + base, true
 		case subExcluded:
 			return base, true
-		default:
-			return pattern, true
 		}
-	}
-	if isDomainExcluded(excludeSet, pattern) {
-		return "", false
 	}
 	return pattern, true
 }
 
-func isDomainExcluded(excludeSet *trie.DomainSet, pattern string) bool {
-	hosts := domainPatternProbes(pattern)
-	if len(hosts) == 0 {
-		return false
+func verifyExcludedDomainsAbsent(patterns, excludeDomains []string) error {
+	if len(patterns) == 0 || len(excludeDomains) == 0 {
+		return nil
 	}
-	for _, h := range hosts {
-		if !excludeSet.Has(h) {
-			return false
+	var b trie.DomainSetBuilder
+	for _, d := range patterns {
+		if err := b.Insert(d); err != nil {
+			return fmt.Errorf("compile domain set: %w", err)
 		}
 	}
-	return true
-}
-
-func isPrefixExcluded(excludeSet *cidr.IpCidrSet, p netip.Prefix) bool {
-	if !excludeSet.IsContain(p.Addr()) {
-		return false
-	}
-	return excludeSet.IsContain(prefixLastAddr(p))
-}
-
-func prefixLastAddr(p netip.Prefix) netip.Addr {
-	p = p.Masked()
-	if p.Addr().Is4() {
-		a := p.Addr().As4()
-		hostBits := 32 - p.Bits()
-		v := uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8 | uint32(a[3])
-		if hostBits > 0 {
-			v |= (uint32(1) << hostBits) - 1
+	compiled := b.Build()
+	for _, exPattern := range excludeDomains {
+		for _, h := range domainPatternProbes(exPattern) {
+			if compiled.Has(h) {
+				return fmt.Errorf("exclude pattern %q cannot be represented in positive domain .mrs (still matched by compiled set at %q); route it via a higher-priority allow rule", exPattern, h)
+			}
 		}
-		return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
 	}
-	a := p.Addr().As16()
-	bits := p.Bits()
-	for i := bits; i < 128; i++ {
-		a[i/8] |= 1 << (7 - uint(i%8))
-	}
-	return netip.AddrFrom16(a)
+	return nil
 }
 
 func minimizeDomains(patterns []string) []string {

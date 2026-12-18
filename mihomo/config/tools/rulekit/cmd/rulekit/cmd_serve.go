@@ -31,6 +31,8 @@ func newServeCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("candidate")
 	flags.StringVar(&c.cacheDir, "cache", c.cacheDir, "cache directory for remote rule-providers")
 	flags.StringVar(&c.rulesDir, "rules-dir", "", "directory containing compiled .mrs files and manifest.json")
+	flags.StringVar(&c.rulesDirA, "rules-dir-a", "", "optional rules directory override for baseline config A")
+	flags.StringVar(&c.rulesDirB, "rules-dir-b", "", "optional rules directory override for candidate config B")
 	flags.StringVar(&c.manifestPath, "manifest", "", "optional rule manifest YAML")
 	flags.StringVar(&c.assertionsPath, "assertions", "", "optional intent assertions YAML")
 	flags.StringVar(&c.staticDir, "static", "", "optional static web UI directory (e.g. mihomo/config/tools/rulekit/web/dist)")
@@ -45,6 +47,8 @@ type serveCmd struct {
 	cfgB           string
 	cacheDir       string
 	rulesDir       string
+	rulesDirA      string
+	rulesDirB      string
 	manifestPath   string
 	assertionsPath string
 	staticDir      string
@@ -59,6 +63,8 @@ func (c *serveCmd) run(cmd *cobra.Command, _ []string) error {
 		ConfigB:        c.cfgB,
 		CacheDir:       c.cacheDir,
 		RulesDir:       c.rulesDir,
+		RulesDirA:      c.rulesDirA,
+		RulesDirB:      c.rulesDirB,
 		ManifestPath:   c.manifestPath,
 		AssertionsPath: c.assertionsPath,
 		StaticDir:      c.staticDir,

@@ -1,6 +1,8 @@
 package rulekit
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"net/netip"
 	"runtime"
@@ -53,6 +55,7 @@ type Result struct {
 // Assertion defines an intent expectation verified against Eval.
 type Assertion struct {
 	Name                   string            `yaml:"name" json:"name"`
+	Intent                 string            `yaml:"intent,omitempty" json:"intent,omitempty"`
 	Host                   string            `yaml:"host" json:"host"`
 	IP                     string            `yaml:"ip,omitempty" json:"ip,omitempty"`
 	Port                   uint16            `yaml:"port,omitempty" json:"port,omitempty"`
@@ -66,6 +69,14 @@ type Assertion struct {
 	ExpectDNSPolicy        string            `yaml:"expect_dns_policy,omitempty" json:"expect_dns_policy,omitempty"`
 }
 
+// IntentSpec declares one high-level routing intent and its example probes.
+type IntentSpec struct {
+	ID          string   `yaml:"id" json:"id"`
+	Goal        string   `yaml:"goal" json:"goal"`
+	Constraints []string `yaml:"constraints,omitempty" json:"constraints,omitempty"`
+	Examples    []string `yaml:"examples,omitempty" json:"examples,omitempty"`
+}
+
 // AssertionFailure describes one failed expectation from Verify.
 type AssertionFailure struct {
 	Name  string `json:"name"`
@@ -75,23 +86,145 @@ type AssertionFailure struct {
 	Got   string `json:"got"`
 }
 
-// ParseAssertions decodes assertion cases from YAML (either a list or {cases: [...]}).
+// ParseAssertions strictly decodes assertion cases from YAML (either a list or {cases: [...]}).
 func ParseAssertions(buf []byte) ([]Assertion, error) {
-	var list []Assertion
-	if err := yaml.Unmarshal(buf, &list); err == nil {
-		return list, nil
-	}
-	var wrapped struct {
-		Cases []Assertion `yaml:"cases"`
-	}
-	if err := yaml.Unmarshal(buf, &wrapped); err != nil {
+	var node yaml.Node
+	if err := yaml.Unmarshal(buf, &node); err != nil {
 		return nil, err
 	}
-	return wrapped.Cases, nil
+	if node.Kind == 0 || len(node.Content) == 0 {
+		return nil, errors.New("assertions YAML is empty")
+	}
+
+	root := node.Content[0]
+	var cases []Assertion
+	dec := yaml.NewDecoder(bytes.NewReader(buf))
+	dec.KnownFields(true)
+	switch root.Kind {
+	case yaml.SequenceNode:
+		if err := dec.Decode(&cases); err != nil {
+			return nil, err
+		}
+	case yaml.MappingNode:
+		var wrapped struct {
+			Cases []Assertion `yaml:"cases"`
+		}
+		if err := dec.Decode(&wrapped); err != nil {
+			return nil, err
+		}
+		cases = wrapped.Cases
+	default:
+		return nil, errors.New("assertions YAML must be a list or {cases: [...]}")
+	}
+
+	if len(cases) == 0 {
+		return nil, errors.New("assertions YAML defines no cases")
+	}
+	seenNames := make(map[string]struct{}, len(cases))
+	for i, c := range cases {
+		if strings.TrimSpace(c.Host) == "" && strings.TrimSpace(c.IP) == "" {
+			return nil, fmt.Errorf("assertion[%d] (%q): host or ip is required", i, c.Name)
+		}
+		if c.IP != "" {
+			if _, err := netip.ParseAddr(c.IP); err != nil {
+				return nil, fmt.Errorf("assertion[%d] (%q): invalid ip %q: %w", i, c.Name, c.IP, err)
+			}
+		}
+		if c.Network != "" && !strings.EqualFold(c.Network, "tcp") && !strings.EqualFold(c.Network, "udp") {
+			return nil, fmt.Errorf("assertion[%d] (%q): invalid network %q (want tcp or udp)", i, c.Name, c.Network)
+		}
+		hasExpect := c.ExpectTarget != "" || c.ExpectFinal != "" || c.ExpectProvider != "" ||
+			c.ExpectDNSBypassDirect != nil || c.ExpectDNSBypassDecided != nil || c.ExpectDNSPolicy != ""
+		if !hasExpect {
+			return nil, fmt.Errorf("assertion[%d] (%q): at least one expect_* field is required", i, c.Name)
+		}
+		if c.Name != "" {
+			if _, dup := seenNames[c.Name]; dup {
+				return nil, fmt.Errorf("duplicate assertion name %q", c.Name)
+			}
+			seenNames[c.Name] = struct{}{}
+		}
+	}
+	return cases, nil
+}
+
+// ParseIntents strictly decodes high-level routing intents from YAML.
+func ParseIntents(buf []byte) ([]IntentSpec, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(buf))
+	dec.KnownFields(true)
+	var intents []IntentSpec
+	if err := dec.Decode(&intents); err != nil {
+		return nil, err
+	}
+	if len(intents) == 0 {
+		return nil, errors.New("intents YAML defines no intents")
+	}
+	seenIDs := make(map[string]struct{}, len(intents))
+	for i, in := range intents {
+		if strings.TrimSpace(in.ID) == "" {
+			return nil, fmt.Errorf("intent[%d] missing id", i)
+		}
+		if _, dup := seenIDs[in.ID]; dup {
+			return nil, fmt.Errorf("duplicate intent id %q", in.ID)
+		}
+		seenIDs[in.ID] = struct{}{}
+		if strings.TrimSpace(in.Goal) == "" {
+			return nil, fmt.Errorf("intent %q missing goal", in.ID)
+		}
+	}
+	return intents, nil
+}
+
+// VerifyIntentCoverage checks that declared intents and examples are covered by assertions.
+func VerifyIntentCoverage(intents []IntentSpec, cases []Assertion) []string {
+	intentIDs := make(map[string]struct{}, len(intents))
+	for _, in := range intents {
+		intentIDs[in.ID] = struct{}{}
+	}
+	coveredIntents := make(map[string]bool, len(intents))
+	coveredHosts := make(map[string]bool, len(cases))
+
+	var problems []string
+	for _, c := range cases {
+		name := c.Name
+		if name == "" {
+			name = c.Host
+			if name == "" {
+				name = c.IP
+			}
+		}
+		if c.Intent != "" {
+			if _, ok := intentIDs[c.Intent]; !ok {
+				problems = append(problems, fmt.Sprintf("assertion %q references unknown intent %q", name, c.Intent))
+			} else {
+				coveredIntents[c.Intent] = true
+			}
+		}
+		if h := normalizeHost(c.Host); h != "" {
+			coveredHosts[h] = true
+		}
+	}
+	for _, in := range intents {
+		if !coveredIntents[in.ID] {
+			problems = append(problems, fmt.Sprintf("intent %q has no assertion referencing it", in.ID))
+		}
+		for _, ex := range in.Examples {
+			if h := normalizeHost(ex); h != "" && !coveredHosts[h] {
+				problems = append(problems, fmt.Sprintf("intent %q example %q is not covered by assertions", in.ID, ex))
+			}
+		}
+	}
+	return problems
 }
 
 // Eval evaluates a single query against snap using mihomo's real matchers.
 func Eval(snap *Snapshot, q Query) Result {
+	res, _ := EvalChecked(snap, q)
+	return res
+}
+
+// EvalChecked evaluates a single query against snap and validates selector overrides.
+func EvalChecked(snap *Snapshot, q Query) (Result, error) {
 	engineMu.Lock()
 	defer engineMu.Unlock()
 	installSnapshotLocked(snap)
@@ -119,7 +252,7 @@ func EvalBatch(snap *Snapshot, queries []Query) []Result {
 				go func(s, e int) {
 					defer wg.Done()
 					for i := s; i < e; i++ {
-						out[i] = evalLocked(snap, queries[i], false)
+						out[i], _ = evalLocked(snap, queries[i], false)
 					}
 				}(start, end)
 			}
@@ -128,7 +261,7 @@ func EvalBatch(snap *Snapshot, queries []Query) []Result {
 		}
 	}
 	for i, q := range queries {
-		out[i] = evalLocked(snap, q, false)
+		out[i], _ = evalLocked(snap, q, false)
 	}
 	return out
 }
@@ -145,24 +278,49 @@ func canParallelEvalBatch(queries []Query) bool {
 	return true
 }
 
-// Verify runs assertions against snap and returns any mismatches.
+// Verify runs assertions against snap and returns all field mismatches.
 func Verify(snap *Snapshot, cases []Assertion) []AssertionFailure {
+	_, _, failures := VerifyCases(snap, cases)
+	return failures
+}
+
+// VerifyCases runs assertions against snap and returns passed/failed case counts plus all field mismatches.
+func VerifyCases(snap *Snapshot, cases []Assertion) (passed, failed int, failures []AssertionFailure) {
 	engineMu.Lock()
 	defer engineMu.Unlock()
 	installSnapshotLocked(snap)
 
-	var failures []AssertionFailure
 	for _, c := range cases {
-		res := evalLocked(snap, Query{
+		name := c.Name
+		if name == "" {
+			name = c.Host
+			if name == "" {
+				name = c.IP
+			}
+		}
+		res, err := evalLocked(snap, Query{
 			Host:            c.Host,
 			IP:              c.IP,
 			Port:            c.Port,
 			Network:         c.Network,
 			SelectOverrides: c.Select,
 		}, true)
-		failures = append(failures, checkAssertion(c, res)...)
+		var caseFailures []AssertionFailure
+		if err != nil {
+			caseFailures = []AssertionFailure{{
+				Name: name, Host: c.Host, Field: "select", Want: "valid selector override", Got: err.Error(),
+			}}
+		} else {
+			caseFailures = checkAssertion(c, res)
+		}
+		if len(caseFailures) > 0 {
+			failed++
+			failures = append(failures, caseFailures...)
+		} else {
+			passed++
+		}
 	}
-	return failures
+	return passed, failed, failures
 }
 
 func checkAssertion(c Assertion, res Result) []AssertionFailure {
@@ -208,7 +366,7 @@ func checkAssertion(c Assertion, res Result) []AssertionFailure {
 	return failures
 }
 
-func evalLocked(snap *Snapshot, q Query, resolveEntry bool) Result {
+func evalLocked(snap *Snapshot, q Query, resolveEntry bool) (Result, error) {
 	host := normalizeHost(q.Host)
 	q.Host = host
 	if q.Network == "" {
@@ -216,69 +374,92 @@ func evalLocked(snap *Snapshot, q Query, resolveEntry bool) Result {
 	}
 
 	if len(q.SelectOverrides) > 0 {
-		restore := applySelectOverrides(snap, q.SelectOverrides)
+		restore, err := applySelectOverrides(snap, q.SelectOverrides)
+		if err != nil {
+			return Result{Query: q}, err
+		}
 		defer restore()
 	}
 
 	metadata := buildMetadata(host, q.IP, q.Port, q.Network)
 	res := Result{Query: q}
 
-	helper := C.RuleMatchHelper{}
-	for idx, rawRule := range snap.Config.Rules {
-		rule := unwrapRule(rawRule)
-		if rule == nil {
-			continue
-		}
-		matched, adaName := rule.Match(metadata, helper)
-		if !matched {
-			continue
-		}
-
-		chain, final, isPass := unwrapTarget(snap, adaName, metadata)
-		if isPass {
-			continue
-		}
-		if metadata.NetWork == C.UDP {
-			if adapter, ok := snap.Config.Proxies[adaName]; ok && !adapter.SupportUDP() {
+	switch snap.Config.General.Mode {
+	case tunnel.Direct:
+		res.Matched = true
+		res.Match = MatchInfo{Index: -1, Rule: "MODE,DIRECT", RuleType: "MODE", Target: "DIRECT"}
+		res.TargetChain = []string{"DIRECT"}
+		res.FinalOutbound = "DIRECT"
+	case tunnel.Global:
+		chain, final, _ := unwrapTarget(snap, "GLOBAL", metadata)
+		res.Matched = true
+		res.Match = MatchInfo{Index: -1, Rule: "MODE,GLOBAL", RuleType: "MODE", Target: "GLOBAL"}
+		res.TargetChain = chain
+		res.FinalOutbound = final
+	default:
+		helper := C.RuleMatchHelper{}
+		for idx, rawRule := range snap.Config.Rules {
+			rule := unwrapRule(rawRule)
+			if rule == nil {
 				continue
 			}
-		}
+			matched, adaName := rule.Match(metadata, helper)
+			if !matched {
+				continue
+			}
 
-		info := MatchInfo{
-			Index:    idx,
-			Rule:     formatRule(rule),
-			RuleType: rule.RuleType().String(),
-			Target:   adaName,
-		}
-		if rule.RuleType() == C.RuleSet {
-			info.Provider = rule.Payload()
-			if resolveEntry {
-				info.Entry = findProviderMatchEntry(snap.Providers[info.Provider], metadata)
+			chain, final, isPass := unwrapTarget(snap, adaName, metadata)
+			if isPass {
+				continue
+			}
+			if metadata.NetWork == C.UDP {
+				if adapter, ok := snap.Config.Proxies[adaName]; ok && !adapter.SupportUDP() {
+					continue
+				}
+			}
+
+			info := MatchInfo{
+				Index:    idx,
+				Rule:     formatRule(rule),
+				RuleType: rule.RuleType().String(),
+				Target:   adaName,
+			}
+			if rule.RuleType() == C.RuleSet {
+				info.Provider = rule.Payload()
+				if resolveEntry {
+					info.Entry = findProviderMatchEntry(snap.Providers[info.Provider], metadata)
+				}
+			}
+
+			if !res.Matched {
+				res.Matched = true
+				res.Match = info
+				res.TargetChain = chain
+				res.FinalOutbound = final
+				if !q.AllMatches {
+					break
+				}
+			}
+			if q.AllMatches {
+				res.AllMatches = append(res.AllMatches, info)
 			}
 		}
 
 		if !res.Matched {
-			res.Matched = true
-			res.Match = info
-			res.TargetChain = chain
-			res.FinalOutbound = final
-			if !q.AllMatches {
-				break
-			}
+			res.FinalOutbound = "DIRECT"
 		}
-		if q.AllMatches {
-			res.AllMatches = append(res.AllMatches, info)
-		}
-	}
-
-	if !res.Matched {
-		res.FinalOutbound = "DIRECT"
 	}
 
 	if snap.Config.DNS != nil && snap.Config.DNS.CaptureBypassRules {
 		res.DNSBypassEnabled = true
 		if host != "" {
 			res.DNSBypassDirect, res.DNSBypassDecided = tunnel.MatchDomainDirect(host)
+			if !res.DNSBypassDecided && snap.Config.DNS.CaptureBypass != nil {
+				if snap.Config.DNS.CaptureBypass.Match(&C.Metadata{Host: host}, C.RuleMatchHelper{}) {
+					res.DNSBypassDirect = true
+					res.DNSBypassDecided = true
+				}
+			}
 			if !res.DNSBypassDecided {
 				if bIdx, bRule, _ := findFirstDNSBypassBarrier(snap); bIdx >= 0 {
 					res.DNSBypassBarrier = fmt.Sprintf("rule[%d]: %s", bIdx, bRule)
@@ -288,36 +469,41 @@ func evalLocked(snap *Snapshot, q Query, resolveEntry bool) Result {
 	}
 
 	if host != "" {
-		res.DNSPolicy, res.DNSServers = evalDNSPolicy(snap, host)
+		res.DNSPolicy, res.DNSServers = evalDNSPolicy(snap, host, res.DNSBypassDirect)
 	}
-	return res
+	return res, nil
 }
 
-func applySelectOverrides(snap *Snapshot, overrides map[string]string) func() {
+func applySelectOverrides(snap *Snapshot, overrides map[string]string) (func(), error) {
 	type saved struct {
 		sel  *outboundgroup.Selector
 		prev string
 	}
 	var restoreList []saved
-	for groupName, target := range overrides {
-		p, ok := snap.Config.Proxies[groupName]
-		if !ok {
-			continue
-		}
-		sel, ok := p.Adapter().(*outboundgroup.Selector)
-		if !ok {
-			continue
-		}
-		restoreList = append(restoreList, saved{sel: sel, prev: sel.Now()})
-		if err := sel.Set(target); err != nil {
-			sel.ForceSet(target)
-		}
-	}
-	return func() {
+	restore := func() {
 		for i := len(restoreList) - 1; i >= 0; i-- {
 			restoreList[i].sel.ForceSet(restoreList[i].prev)
 		}
 	}
+	for groupName, target := range overrides {
+		p, ok := snap.Config.Proxies[groupName]
+		if !ok {
+			restore()
+			return nil, fmt.Errorf("unknown selector group %q", groupName)
+		}
+		sel, ok := p.Adapter().(*outboundgroup.Selector)
+		if !ok {
+			restore()
+			return nil, fmt.Errorf("proxy group %q is not a selector", groupName)
+		}
+		prev := sel.Now()
+		if err := sel.Set(target); err != nil {
+			restore()
+			return nil, fmt.Errorf("selector %q: %w", groupName, err)
+		}
+		restoreList = append(restoreList, saved{sel: sel, prev: prev})
+	}
+	return restore, nil
 }
 
 func buildMetadata(host, ipStr string, port uint16, network string) *C.Metadata {
@@ -365,11 +551,8 @@ func unwrapTarget(snap *Snapshot, target string, metadata *C.Metadata) (chain []
 			chain = append(chain, adapter.Name())
 			return chain, adapter.Name(), false
 		case C.Compatible:
-			chain = append(chain, adapter.Name())
-			if lastConcrete != "" {
-				return chain, lastConcrete, false
-			}
-			return chain, adapter.Name(), false
+			chain = append(chain, "COMPATIBLE")
+			return chain, "COMPATIBLE", false
 		}
 		chain = append(chain, adapter.Name())
 		lastConcrete = adapter.Name()
@@ -444,7 +627,7 @@ func domainEntryMatchesHost(entry, host string) bool {
 	return true
 }
 
-func evalDNSPolicy(snap *Snapshot, host string) (string, []string) {
+func evalDNSPolicy(snap *Snapshot, host string, dnsBypassDirect bool) (string, []string) {
 	for _, p := range snap.dnsPolicies {
 		if p.matcher != nil {
 			if p.matcher.MatchDomain(host) {
@@ -457,6 +640,14 @@ func evalDNSPolicy(snap *Snapshot, host string) (string, []string) {
 				target := rec.Data()
 				return target.label, append([]string(nil), target.servers...)
 			}
+		}
+	}
+	if snap.Config.DNS != nil && snap.Config.DNS.CaptureBypassRules && dnsBypassDirect {
+		if len(snap.Config.DNS.DirectNameServer) > 0 {
+			return "direct-nameserver", formatNameServers(snap.Config.DNS.DirectNameServer)
+		}
+		if len(snap.Config.DNS.ProxyServerNameserver) > 0 {
+			return "proxy-server-nameserver", formatNameServers(snap.Config.DNS.ProxyServerNameserver)
 		}
 	}
 	if snap.Config.DNS != nil {

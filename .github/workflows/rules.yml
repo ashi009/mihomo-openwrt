@@ -6,18 +6,29 @@ on:
   push:
     branches: [main]
     paths:
-      - 'mihomo/config/rules/**'
-      - 'mihomo/config/tools/rulekit/**'
+      - 'mihomo/config/**'
+      - 'patches/**'
+      - '.github/workflows/rules.yml'
+  pull_request:
+    paths:
+      - 'mihomo/config/**'
+      - 'patches/**'
       - '.github/workflows/rules.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: rules-publish
+  cancel-in-progress: false
 
 jobs:
   rules:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,12 +43,19 @@ jobs:
         run: |
           bazel test //mihomo/config/tools/rulekit/...
           bazel build //mihomo/config/tools/rulekit/cmd/rulekit //mihomo/config:example
-      - name: Build, audit, and assert .mrs rule-sets
+      - name: Build and verify .mrs rule-sets
         run: |
           RULEKIT=bazel-bin/mihomo/config/tools/rulekit/cmd/rulekit/rulekit_/rulekit
           "$RULEKIT" build --manifest mihomo/config/rules/manifest.yaml --cache /tmp/rulekit-cache --out dist/rules
-          "$RULEKIT" check --config bazel-bin/mihomo/config/native-mrs.yaml --rules-dir dist/rules --assert mihomo/config/rules/assertions.yaml
+          "$RULEKIT" check \
+            --strict-rules-dir \
+            --offline \
+            --config bazel-bin/mihomo/config/native-mrs.yaml \
+            --rules-dir dist/rules \
+            --intents mihomo/config/rules/intents.yaml \
+            --assert mihomo/config/rules/assertions.yaml
       - name: Publish rules branch
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           CHANGED=1

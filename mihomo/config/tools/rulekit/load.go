@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -29,8 +30,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// engineMu serializes operations that mutate mihomo's process-global C.Path and tunnel state.
-var engineMu sync.Mutex
+// engineMu serializes operations that mutate mihomo's process-global C.Path, geodata, and tunnel state.
+var (
+	engineMu   sync.Mutex
+	activeSnap *Snapshot
+)
 
 // ClassicalEntry captures one parsed rule line from a classical rule-provider.
 type ClassicalEntry struct {
@@ -50,6 +54,7 @@ type ProviderMeta struct {
 	Behavior       P.RuleBehavior
 	Format         P.RuleFormat
 	LocalPath      string
+	SHA256         string
 	InlinePayload  []string
 	DomainEntries  []string
 	IPCidrEntries  []netip.Prefix
@@ -77,11 +82,19 @@ type Snapshot struct {
 	dnsPolicies []compiledDNSPolicy
 }
 
-// Close releases file watchers and deletes the temporary staging directory.
+// Close clears active global tunnel references, stops watchers, and deletes staging files.
 func (s *Snapshot) Close() error {
 	if s == nil {
 		return nil
 	}
+	engineMu.Lock()
+	if activeSnap == s {
+		tunnel.UpdateRules(nil, nil, nil)
+		tunnel.UpdateProxies(nil, nil)
+		activeSnap = nil
+	}
+	engineMu.Unlock()
+
 	var firstErr error
 	if s.Config != nil {
 		for _, rp := range s.Config.RuleProviders {
@@ -154,13 +167,22 @@ func ensureCachedURL(ctx context.Context, rawURL, cacheDir string, offline, forc
 	if err != nil {
 		return "", fmt.Errorf("fetch %s: %w", rawURL, err)
 	}
-	if err := vehicle.Write(buf); err != nil {
+	if err := writeFileAtomic(dst, buf); err != nil {
 		return "", fmt.Errorf("cache %s: %w", rawURL, err)
 	}
 	return filepath.Abs(dst)
 }
 
+func unmarshalRawConfigLocked(buf []byte) (*config.RawConfig, error) {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	return config.UnmarshalRawConfig(buf)
+}
+
 func writeFileAtomic(dst string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-*")
 	if err != nil {
 		return err
@@ -188,11 +210,12 @@ func writeFileAtomic(dst string, data []byte) error {
 
 // LoadOptions configures loading of a mihomo YAML file.
 type LoadOptions struct {
-	Context    context.Context
-	ConfigPath string
-	CacheDir   string
-	RulesDir   string
-	Offline    bool
+	Context        context.Context
+	ConfigPath     string
+	CacheDir       string
+	RulesDir       string
+	StrictRulesDir bool
+	Offline        bool
 }
 
 // Load parses cfgPath using CacheDir (auto-fetching uncached remote rule-providers).
@@ -213,7 +236,7 @@ func LoadWithOptions(opts LoadOptions) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	rawCfg, err := config.UnmarshalRawConfig(buf)
+	rawCfg, err := unmarshalRawConfigLocked(buf)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal %s: %w", absCfg, err)
 	}
@@ -233,21 +256,26 @@ func LoadWithOptions(opts LoadOptions) (*Snapshot, error) {
 		return nil, err
 	}
 
-	metas, err := rewriteProviders(opts.Context, rawCfg, filepath.Dir(absCfg), opts.CacheDir, opts.RulesDir, stagingDir, opts.Offline)
+	metas, err := rewriteProviders(opts.Context, rawCfg, filepath.Dir(absCfg), opts.CacheDir, opts.RulesDir, stagingDir, opts.Offline, opts.StrictRulesDir)
 	if err != nil {
 		return nil, err
 	}
 	sanitizeRawConfig(rawCfg)
+	if opts.Offline {
+		if err := checkOfflineGeoRequirements(rawCfg, metas); err != nil {
+			return nil, err
+		}
+	}
 
 	engineMu.Lock()
 	defer engineMu.Unlock()
 	prevHome := C.Path.HomeDir()
+	defer C.SetHomeDir(prevHome)
 	prevLevel := log.Level()
 	log.SetLevel(log.SILENT)
 	defer log.SetLevel(prevLevel)
 	C.SetHomeDir(stagingDir)
 	cfg, parseErr := config.ParseRawConfig(rawCfg)
-	C.SetHomeDir(prevHome)
 	if parseErr != nil {
 		return nil, fmt.Errorf("parse %s: %w", absCfg, parseErr)
 	}
@@ -261,13 +289,17 @@ func LoadWithOptions(opts LoadOptions) (*Snapshot, error) {
 	for _, name := range sortedKeys(cfg.RuleProviders) {
 		rp := cfg.RuleProviders[name]
 		if err := rp.Initial(); err != nil {
-			_ = snap.Close()
 			cleanupStaging = false
+			engineMu.Unlock()
+			_ = snap.Close()
+			engineMu.Lock()
 			return nil, fmt.Errorf("initial rule-provider %q: %w", name, err)
 		}
 		if err := populateProviderEntries(metas[name], rp); err != nil {
-			_ = snap.Close()
 			cleanupStaging = false
+			engineMu.Unlock()
+			_ = snap.Close()
+			engineMu.Lock()
 			return nil, fmt.Errorf("inspect rule-provider %q: %w", name, err)
 		}
 	}
@@ -277,7 +309,10 @@ func LoadWithOptions(opts LoadOptions) (*Snapshot, error) {
 	return snap, nil
 }
 
-func rewriteProviders(ctx context.Context, rawCfg *config.RawConfig, cfgDir, cacheDir, rulesDir, stagingDir string, offline bool) (map[string]*ProviderMeta, error) {
+func rewriteProviders(ctx context.Context, rawCfg *config.RawConfig, cfgDir, cacheDir, rulesDir, stagingDir string, offline, strictRulesDir bool) (map[string]*ProviderMeta, error) {
+	if strictRulesDir && rulesDir == "" {
+		return nil, errors.New("strict-rules-dir requires --rules-dir")
+	}
 	metas := make(map[string]*ProviderMeta, len(rawCfg.RuleProvider))
 	names := sortedKeys(rawCfg.RuleProvider)
 	for idx, name := range names {
@@ -325,33 +360,35 @@ func rewriteProviders(ctx context.Context, rawCfg *config.RawConfig, cfgDir, cac
 				}
 			}
 			if resolvedPath == "" {
-				var err error
+				if strictRulesDir {
+					return nil, fmt.Errorf("rule-provider %q (%s) missing from --rules-dir %s", name, rawURL, rulesDir)
+				}
 				resolvedPath, err = ensureCachedURL(ctx, rawURL, cacheDir, offline, false)
 				if err != nil {
 					return nil, fmt.Errorf("rule-provider %q: %w", name, err)
 				}
 			}
-			relStage := filepath.Join("providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
-			if err := os.Symlink(resolvedPath, filepath.Join(stagingDir, relStage)); err != nil {
-				return nil, err
+			if err := stageProviderFile(resolvedPath, idx, name, stagingDir, meta, mapping); err != nil {
+				return nil, fmt.Errorf("stage rule-provider %q: %w", name, err)
 			}
-			meta.LocalPath = resolvedPath
-			rewriteToFileProvider(mapping, relStage)
 		case "file":
 			rawPath, _ := mapping["path"].(string)
 			if rawPath == "" {
 				return nil, fmt.Errorf("rule-provider %q has type=file without path", name)
 			}
-			absFile, ok := resolveFileProviderPath(rawPath, cfgDir, rulesDir)
+			var absFile string
+			var ok bool
+			if strictRulesDir {
+				absFile, ok = resolveRulesDirPath(rawPath, rulesDir)
+			} else {
+				absFile, ok = resolveFileProviderPath(rawPath, cfgDir, rulesDir)
+			}
 			if !ok {
 				return nil, fmt.Errorf("rule-provider %q file not found: %s", name, rawPath)
 			}
-			relStage := filepath.Join("providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
-			if err := os.Symlink(absFile, filepath.Join(stagingDir, relStage)); err != nil {
-				return nil, err
+			if err := stageProviderFile(absFile, idx, name, stagingDir, meta, mapping); err != nil {
+				return nil, fmt.Errorf("stage rule-provider %q: %w", name, err)
 			}
-			meta.LocalPath = absFile
-			rewriteToFileProvider(mapping, relStage)
 		default:
 			return nil, fmt.Errorf("rule-provider %q unsupported type %q", name, origType)
 		}
@@ -359,6 +396,88 @@ func rewriteProviders(ctx context.Context, rawCfg *config.RawConfig, cfgDir, cac
 		metas[name] = meta
 	}
 	return metas, nil
+}
+
+func stageProviderFile(srcPath string, idx int, name, stagingDir string, meta *ProviderMeta, mapping map[string]any) error {
+	relStage := filepath.Join("providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
+	dstPath := filepath.Join(stagingDir, relStage)
+	sumHex, err := copyFileWithSHA256(srcPath, dstPath)
+	if err != nil {
+		return err
+	}
+	meta.LocalPath = srcPath
+	meta.SHA256 = sumHex
+	rewriteToFileProvider(mapping, relStage)
+	return nil
+}
+
+func copyFileWithSHA256(srcPath, dstPath string) (string, error) {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
+		_ = out.Close()
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func checkOfflineGeoRequirements(rawCfg *config.RawConfig, metas map[string]*ProviderMeta) error {
+	checkRuleLine := func(scope, ruleLine string) error {
+		tp, _, _, _ := RC.ParseRulePayload(ruleLine, false)
+		switch tp {
+		case "GEOSITE", "GEOIP", "SRC-GEOIP", "IP-ASN", "SRC-IP-ASN":
+			return fmt.Errorf("offline mode: %s %q requires remote geodata database", scope, ruleLine)
+		}
+		return nil
+	}
+	for _, ruleLine := range rawCfg.Rule {
+		if err := checkRuleLine("rule", ruleLine); err != nil {
+			return err
+		}
+	}
+	for subName, ruleLines := range rawCfg.SubRules {
+		for _, ruleLine := range ruleLines {
+			if err := checkRuleLine("sub-rule "+subName, ruleLine); err != nil {
+				return err
+			}
+		}
+	}
+	for _, meta := range metas {
+		if meta.Behavior != P.Classical {
+			continue
+		}
+		lines := meta.InlinePayload
+		if meta.OriginalType != "inline" && meta.LocalPath != "" {
+			if buf, err := os.ReadFile(meta.LocalPath); err == nil {
+				lines, _ = parseRuleLines(buf, meta.Format)
+			}
+		}
+		for _, ruleLine := range lines {
+			if err := checkRuleLine("provider "+meta.Name, ruleLine); err != nil {
+				return err
+			}
+		}
+	}
+	if rawCfg.DNS.NameServerPolicy != nil {
+		for pair := rawCfg.DNS.NameServerPolicy.Oldest(); pair != nil; pair = pair.Next() {
+			lower := strings.ToLower(strings.TrimSpace(pair.Key))
+			if strings.HasPrefix(lower, "geosite:") {
+				return fmt.Errorf("offline mode: nameserver-policy %q requires remote geodata database", pair.Key)
+			}
+		}
+	}
+	return nil
 }
 
 func urlPathBase(rawURL string) string {
@@ -416,10 +535,11 @@ func rewriteToFileProvider(mapping map[string]any, relPath string) {
 }
 
 func sanitizeRawConfig(rawCfg *config.RawConfig) {
-	// Disable Linux-only router runtime hooks so configs parse identically on macOS/CI.
+	// Disable Linux-only router runtime hooks and implicit geo auto-updates so configs load offline cleanly.
 	rawCfg.Tailnet.Enable = false
 	rawCfg.Profile.StoreSelected = false
 	rawCfg.Profile.StoreFakeIP = false
+	rawCfg.GeoAutoUpdate = false
 	if cp := rawCfg.Tun.CapturePolicy; cp != nil {
 		if len(cp.SourceInterfaces) > 0 {
 			cp.SourceInterfaces = nil
@@ -634,6 +754,7 @@ func formatNameServers(servers []dns.NameServer) []string {
 }
 
 func installSnapshotLocked(snap *Snapshot) {
+	activeSnap = snap
 	tunnel.SetMode(snap.Config.General.Mode)
 	tunnel.UpdateProxies(snap.Config.Proxies, snap.Config.Providers)
 	tunnel.UpdateRules(snap.Config.Rules, snap.Config.SubRules, snap.Config.RuleProviders)

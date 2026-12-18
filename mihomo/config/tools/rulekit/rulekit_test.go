@@ -487,9 +487,9 @@ func TestPackRoundTripMRS(t *testing.T) {
 	if res.DomainCount != 2 {
 		t.Fatalf("expected DomainCount=2, got %d (pruned=%d)", res.DomainCount, res.DomainPruned)
 	}
-	// IP expectations: 192.0.2.0/25 + 192.0.2.128/25 merged into 192.0.2.0/24; 198.51.100.0/24 excluded -> 1 CIDR.
-	if res.IPCount != 1 || res.IPMerged != 1 {
-		t.Fatalf("expected IPCount=1, IPMerged=1, got IPCount=%d IPMerged=%d", res.IPCount, res.IPMerged)
+	// IP expectations: 192.0.2.0/25 + 192.0.2.128/25 merged into 192.0.2.0/24; 198.51.100.0/24 excluded -> 1 CIDR (3 raw - 1 kept = 2).
+	if res.IPCount != 1 || res.IPMerged != 2 {
+		t.Fatalf("expected IPCount=1, IPMerged=2, got IPCount=%d IPMerged=%d", res.IPCount, res.IPMerged)
 	}
 	if res.DroppedCounts["DOMAIN-KEYWORD"] != 1 || res.DroppedCounts["PROCESS-NAME"] != 1 {
 		t.Fatalf("unexpected DroppedCounts: %+v", res.DroppedCounts)
@@ -822,8 +822,11 @@ rules:
 	if d := srv.Diff(); d == nil || len(d.RouteChanges) == 0 {
 		t.Fatalf("expected non-empty route changes in srv.Diff(), got %+v", d)
 	}
-	if sr := srv.Sim(SimRequest{Host: "app.example.com"}); sr.A == nil || sr.A.FinalOutbound != "DIRECT" || sr.B.FinalOutbound != "REJECT" {
-		t.Fatalf("unexpected srv.Sim() response: %+v", sr)
+	if sr, simErr := srv.Sim(SimRequest{Host: "app.example.com"}); simErr != nil || sr.A == nil || sr.A.FinalOutbound != "DIRECT" || sr.B.FinalOutbound != "REJECT" {
+		t.Fatalf("unexpected srv.Sim() response: err=%v resp=%+v", simErr, sr)
+	}
+	if _, simErr := srv.Sim(SimRequest{Host: "app.example.com", Select: map[string]string{"Missing": "Node"}}); simErr == nil {
+		t.Fatalf("expected invalid selector override to return error")
 	}
 
 	rec := httptest.NewRecorder()
@@ -1026,5 +1029,232 @@ rules:
 	report := Audit(snap, AuditOptions{MaxSamples: 10})
 	if report.Summary.ShadowingPairs != 0 {
 		t.Fatalf("expected 0 shadowing pairs after subtraction, got %+v", report.Shadowing)
+	}
+}
+
+func TestExactIPSubtractionAndFailFastDomainExclusion(t *testing.T) {
+	dir := t.TempDir()
+	inIP := writeTestFile(t, dir, "in-ip.txt", "192.0.2.0/24\n")
+	exIP := writeTestFile(t, dir, "ex-ip.txt", "192.0.2.0/32\n192.0.2.255/32\n")
+	outIP := filepath.Join(dir, "out-ip.mrs")
+
+	if _, err := pack(packOptions{
+		Inputs:       []packInput{{Path: inIP, Format: "ipcidr"}},
+		ExcludePaths: []string{exIP},
+		IPOut:        outIP,
+	}); err != nil {
+		t.Fatalf("pack IP failed: %v", err)
+	}
+	cfgPath := writeTestFile(t, dir, "ip.yaml", `
+mode: rule
+rule-providers:
+  Sub:
+    type: file
+    behavior: ipcidr
+    format: mrs
+    path: `+outIP+`
+rules:
+  - RULE-SET,Sub,REJECT,no-resolve
+  - MATCH,DIRECT
+`)
+	snap, err := Load(cfgPath, "")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	defer func() { _ = snap.Close() }()
+
+	if got := Eval(snap, Query{IP: "192.0.2.0"}).FinalOutbound; got != "DIRECT" {
+		t.Fatalf("expected 192.0.2.0 excluded -> DIRECT, got %q", got)
+	}
+	if got := Eval(snap, Query{IP: "192.0.2.255"}).FinalOutbound; got != "DIRECT" {
+		t.Fatalf("expected 192.0.2.255 excluded -> DIRECT, got %q", got)
+	}
+	if got := Eval(snap, Query{IP: "192.0.2.128"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected 192.0.2.128 preserved -> REJECT, got %q", got)
+	}
+
+	// Broader parent +.example.org covers exclude +.crl.example.org; positive .mrs cannot represent it and must fail fast.
+	inDom := writeTestFile(t, dir, "in-dom.txt", "+.example.org\nkeep.test\n")
+	exDom := writeTestFile(t, dir, "ex-dom.txt", "+.crl.example.org\n")
+	if _, err := pack(packOptions{
+		Inputs:       []packInput{{Path: inDom, Format: "domain"}},
+		ExcludePaths: []string{exDom},
+		DomainOut:    filepath.Join(dir, "out-dom.mrs"),
+	}); err == nil {
+		t.Fatalf("expected fail-fast error when broader domain covers excluded child")
+	}
+}
+
+func TestModeDirectCompatibleSelectorAndDirectNameserver(t *testing.T) {
+	dir := t.TempDir()
+
+	// mode: direct must bypass rules.
+	cfgDirect := writeTestFile(t, dir, "direct.yaml", `
+mode: direct
+rules:
+  - MATCH,REJECT
+`)
+	snapDirect, err := Load(cfgDirect, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapDirect.Close() }()
+	if got := Eval(snapDirect, Query{Host: "example.com"}).FinalOutbound; got != "DIRECT" {
+		t.Fatalf("expected mode:direct -> DIRECT, got %q", got)
+	}
+
+	// Empty proxy group resolves to COMPATIBLE, invalid selector fails, and direct domain uses direct-nameserver.
+	tailscaleList := writeTestFile(t, dir, "ts.txt", "controlplane.tailscale.com\n")
+	cfgFull := writeTestFile(t, dir, "full.yaml", `
+mode: rule
+tun:
+  enable: true
+  stack: system
+  auto-route: true
+  auto-redirect: true
+  inet6-address: []
+  capture-policy:
+    sources: [192.168.0.0/16]
+    ports: [80, 443]
+    dns-port: 1053
+    bypass-mark: 7894
+    dns-bypass-rules: true
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: redir-host
+  default-nameserver: [223.5.5.5]
+  direct-nameserver: [127.0.0.1:53]
+  nameserver: [https://1.1.1.1/dns-query]
+proxy-providers:
+  empty:
+    type: inline
+    payload:
+      - name: sample-direct
+        type: direct
+proxy-groups:
+  - name: EmptyAI
+    type: url-test
+    filter: ^nonmatching$
+    use: [empty]
+  - name: Pick
+    type: select
+    proxies: [DIRECT, REJECT]
+rule-providers:
+  Tailscale:
+    type: file
+    behavior: domain
+    format: text
+    path: `+tailscaleList+`
+rules:
+  - RULE-SET,Tailscale,DIRECT
+  - DOMAIN,ai.example.com,EmptyAI
+  - DOMAIN,pick.example.com,Pick
+  - MATCH,DIRECT
+`)
+	snapFull, err := Load(cfgFull, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapFull.Close() }()
+
+	if res := Eval(snapFull, Query{Host: "ai.example.com"}); res.FinalOutbound != "COMPATIBLE" {
+		t.Fatalf("expected empty group FinalOutbound=COMPATIBLE, got %q (chain=%v)", res.FinalOutbound, res.TargetChain)
+	}
+	if _, err := EvalChecked(snapFull, Query{Host: "pick.example.com", SelectOverrides: map[string]string{"Pick": "Missing"}}); err == nil {
+		t.Fatalf("expected invalid selector member to return error")
+	}
+	if res := Eval(snapFull, Query{Host: "controlplane.tailscale.com"}); res.DNSPolicy != "direct-nameserver" || len(res.DNSServers) != 1 || res.DNSServers[0] != "127.0.0.1:53" {
+		t.Fatalf("expected direct-nameserver [127.0.0.1:53], got policy=%q servers=%v", res.DNSPolicy, res.DNSServers)
+	}
+}
+
+func TestStrictAssertionsIntentCoverageAndImmutableSnapshot(t *testing.T) {
+	if _, err := ParseAssertions([]byte("- host: example.com\n  expect_targte: DIRECT\n")); err == nil {
+		t.Fatalf("expected unknown assertion field to fail strict YAML decode")
+	}
+	if _, err := ParseAssertions([]byte("- name: empty\n  host: example.com\n")); err == nil {
+		t.Fatalf("expected assertion without expectations to fail")
+	}
+
+	intents, err := ParseIntents([]byte("- id: ai\n  goal: route AI\n  examples: [chatgpt.com]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases, err := ParseAssertions([]byte("- name: ok\n  intent: ai\n  host: claude.ai\n  expect_target: AI\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gaps := VerifyIntentCoverage(intents, cases)
+	if len(gaps) != 1 || !strings.Contains(gaps[0], "chatgpt.com") {
+		t.Fatalf("expected missing example gap for chatgpt.com, got %v", gaps)
+	}
+
+	// Verify snapshots are copied into private staging and unaffected by subsequent disk edits.
+	dir := t.TempDir()
+	domPath := writeTestFile(t, dir, "rules.txt", "old.example.org\n")
+	cfgPath := writeTestFile(t, dir, "snap.yaml", `
+mode: rule
+rule-providers:
+  Dom:
+    type: file
+    behavior: domain
+    format: text
+    path: `+domPath+`
+rules:
+  - RULE-SET,Dom,REJECT
+  - MATCH,DIRECT
+`)
+	snap, err := Load(cfgPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snap.Close() }()
+
+	if got := Eval(snap, Query{Host: "old.example.org"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected initial old.example.org -> REJECT, got %q", got)
+	}
+	writeTestFile(t, dir, "rules.txt", "new.example.org\n")
+	if got := Eval(snap, Query{Host: "old.example.org"}).FinalOutbound; got != "REJECT" {
+		t.Fatalf("expected immutable snapshot to still route old.example.org -> REJECT, got %q", got)
+	}
+	if got := Eval(snap, Query{Host: "new.example.org"}).FinalOutbound; got != "DIRECT" {
+		t.Fatalf("expected immutable snapshot not to pick up new.example.org, got %q", got)
+	}
+}
+
+func TestDiffMatchFallbackAndOfflineRejectsGeoSite(t *testing.T) {
+	dir := t.TempDir()
+	cfgA := writeTestFile(t, dir, "a.yaml", "mode: rule\nrules:\n  - MATCH,DIRECT\n")
+	cfgB := writeTestFile(t, dir, "b.yaml", "mode: rule\nrules:\n  - MATCH,REJECT\n")
+	snapA, err := Load(cfgA, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapA.Close() }()
+	snapB, err := Load(cfgB, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapB.Close() }()
+
+	diff := Diff(snapA, snapB, DiffOptions{})
+	if len(diff.RouteChanges) == 0 {
+		t.Fatalf("expected MATCH,DIRECT vs MATCH,REJECT to report fallback route changes, got 0")
+	}
+
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cfgGeo := writeTestFile(t, dir, "geo.yaml", "mode: rule\ngeodata-mode: false\ngeoip-url: "+srv.URL+"/geo.dat\nrules:\n  - GEOSITE,cn,DIRECT\n  - MATCH,DIRECT\n")
+	if _, err := LoadWithOptions(LoadOptions{ConfigPath: cfgGeo, Offline: true}); err == nil {
+		t.Fatalf("expected offline LoadWithOptions to reject GEOSITE rule")
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP requests in offline mode, got %d", hits)
 	}
 }

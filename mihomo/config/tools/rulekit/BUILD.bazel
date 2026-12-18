@@ -16,7 +16,6 @@ go_library(
     deps = [
         "@com_github_metacubex_mihomo//adapter/outboundgroup",
         "@com_github_metacubex_mihomo//common/utils",
-        "@com_github_metacubex_mihomo//component/cidr",
         "@com_github_metacubex_mihomo//component/resource",
         "@com_github_metacubex_mihomo//component/trie",
         "@com_github_metacubex_mihomo//config",
@@ -30,6 +29,7 @@ go_library(
         "@com_github_metacubex_mihomo//rules/provider",
         "@com_github_metacubex_mihomo//tunnel",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_go4_netipx//:netipx",
     ],
 )
 

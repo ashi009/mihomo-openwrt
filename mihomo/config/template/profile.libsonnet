@@ -181,6 +181,13 @@ local Profile = {
     fish,
   ] + regions + [netflixNode],
 
+  local generatedMrsProviders = rules.providers(
+    baseUrl=if vars.mrsRulesBaseUrl != null then vars.mrsRulesBaseUrl else rules.defaultBaseUrl,
+    dir=vars.mrsRulesDir,
+  ),
+  assert !mrsMode || std.length(vars.extraDirectRules) == 0 : 'extraDirectRules is not used in .mrs mode; use extraDirectDomains instead',
+  assert !std.objectHas(generatedMrsProviders, 'Direct') && !std.objectHas(generatedMrsProviders, 'Tailscale') : 'manifest set name collides with reserved Direct/Tailscale provider',
+
   local mrsRuleSets = (if hasExtraDirectDomains then {
     Direct: mihomo.InlineDomainSet { payload: vars.extraDirectDomains },
   } else {}) + {
@@ -189,10 +196,7 @@ local Profile = {
       'log.tailscale.com',
       '+.tailscale.io',
     ] },
-  } + rules.providers(
-    baseUrl=if vars.mrsRulesBaseUrl != null then vars.mrsRulesBaseUrl else rules.defaultBaseUrl,
-    dir=vars.mrsRulesDir,
-  ),
+  } + generatedMrsProviders,
 
   local legacyRuleSets = {
       // Hand-maintained direct-access overrides (sites upstream rule-sets miss).

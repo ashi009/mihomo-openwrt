@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { fetchOverview } from "@/lib/api";
-import type { OverviewResponse } from "@/types/rulekit";
+import type { OverviewResponse, SimRequest } from "@/types/rulekit";
 
 type TabId = "diff" | "sim" | "audit" | "intent";
 type ThemeMode = "system" | "light" | "dark";
@@ -17,7 +17,7 @@ export function App() {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("diff");
-  const [simHost, setSimHost] = useState<string | null>(null);
+  const [simQuery, setSimQuery] = useState<SimRequest | null>(null);
   const [theme, setTheme] = useState<ThemeMode>("system");
 
   useEffect(() => {
@@ -48,8 +48,8 @@ export function App() {
     };
   }, []);
 
-  const handleSimulateHost = (host: string) => {
-    setSimHost(host);
+  const handleSimulate = (query: SimRequest) => {
+    setSimQuery(query);
     setTab("sim");
   };
 
@@ -122,12 +122,12 @@ export function App() {
                   auditB={overview.audit_b}
                   nameA={overview.config_a?.name}
                   nameB={overview.config_b.name}
-                  onSimulateHost={handleSimulateHost}
+                  onSimulate={handleSimulate}
                 />
               </TabsContent>
               <TabsContent value="sim">
                 <SimulatorView
-                  initialTarget={simHost}
+                  initialQuery={simQuery}
                   nameA={overview.config_a?.name}
                   nameB={overview.config_b.name}
                 />
@@ -138,14 +138,14 @@ export function App() {
                   auditB={overview.audit_b}
                   nameA={overview.config_a?.name}
                   nameB={overview.config_b.name}
-                  onSimulateHost={handleSimulateHost}
+                  onSimulate={handleSimulate}
                 />
               </TabsContent>
               <TabsContent value="intent">
                 <IntentView
                   assertions={overview.assertions}
                   manifest={overview.manifest}
-                  onSimulateHost={handleSimulateHost}
+                  onSimulate={handleSimulate}
                 />
               </TabsContent>
             </>

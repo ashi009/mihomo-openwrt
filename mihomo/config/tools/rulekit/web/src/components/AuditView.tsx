@@ -2,15 +2,15 @@ import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Table, TableRegion } from "@/components/ui/table";
-import type { AuditReport } from "@/types/rulekit";
-import { formatNumber, toneColorVar } from "@/lib/semantics";
+import type { AuditReport, SimRequest } from "@/types/rulekit";
+import { formatNumber, toProbeSimRequest, toneColorVar } from "@/lib/semantics";
 
 interface AuditViewProps {
   auditA?: AuditReport;
   auditB: AuditReport;
   nameA?: string;
   nameB: string;
-  onSimulateHost: (host: string) => void;
+  onSimulate: (query: SimRequest) => void;
 }
 
 export function AuditView({
@@ -18,7 +18,7 @@ export function AuditView({
   auditB,
   nameA,
   nameB,
-  onSimulateHost,
+  onSimulate,
 }: AuditViewProps) {
   const [target, setTarget] = useState<"a" | "b">(auditA ? "a" : "b");
   const [search, setSearch] = useState("");
@@ -235,7 +235,7 @@ export function AuditView({
                             <button
                               key={s}
                               type="button"
-                              onClick={() => onSimulateHost(host)}
+                              onClick={() => onSimulate(toProbeSimRequest(host))}
                               className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 font-mono text-[12px] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
                             >
                               {s}

@@ -54,7 +54,9 @@ type DiffReport struct {
 	BaselineDiff     *DiffSlice         `json:"baseline_diff,omitempty"`
 }
 
-// Diff evaluates the union of probes from snapA and snapB and reports behavioral differences.
+const diffChunkSize = 4096
+
+// Diff evaluates probes across snapA and snapB in bounded-memory chunks and reports behavioral differences.
 func Diff(snapA, snapB *Snapshot, opts DiffOptions) DiffReport {
 	if opts.MaxSamples <= 0 {
 		opts.MaxSamples = 20
@@ -71,9 +73,6 @@ func Diff(snapA, snapB *Snapshot, opts DiffOptions) DiffReport {
 		return report
 	}
 
-	resA := EvalBatch(snapA, probes)
-	resB := EvalBatch(snapB, probes)
-
 	routeAgg := newBucketAgg(opts.MaxSamples)
 	bypassAgg := newBucketAgg(opts.MaxSamples)
 	dnsAgg := newBucketAgg(opts.MaxSamples)
@@ -84,50 +83,58 @@ func Diff(snapA, snapB *Snapshot, opts DiffOptions) DiffReport {
 	baseTotal := 0
 	baseUnchanged := 0
 
-	for i := range probes {
-		a, b := resA[i], resB[i]
-		label := probeLabel(probes[i])
-		isBase := inBaseline[i]
-		if isBase {
-			baseTotal++
-		}
-		changed := false
+	for start := 0; start < len(probes); start += diffChunkSize {
+		end := min(start+diffChunkSize, len(probes))
+		chunk := probes[start:end]
+		resA := EvalBatch(snapA, chunk)
+		resB := EvalBatch(snapB, chunk)
 
-		routeA, routeB := formatRouteState(a), formatRouteState(b)
-		if routeA != routeB {
-			routeAgg.add(routeA, routeB, label)
+		for j := range chunk {
+			i := start + j
+			a, b := resA[j], resB[j]
+			label := probeLabel(chunk[j])
+			isBase := inBaseline[i]
 			if isBase {
-				baseRouteAgg.add(routeA, routeB, label)
+				baseTotal++
 			}
-			changed = true
-		}
+			changed := false
 
-		if a.DNSBypassEnabled || b.DNSBypassEnabled {
-			bypassA, bypassB := formatBypassState(a), formatBypassState(b)
-			if bypassA != bypassB {
-				bypassAgg.add(bypassA, bypassB, label)
+			routeA, routeB := formatRouteState(a), formatRouteState(b)
+			if routeA != routeB {
+				routeAgg.add(routeA, routeB, label)
 				if isBase {
-					baseBypassAgg.add(bypassA, bypassB, label)
+					baseRouteAgg.add(routeA, routeB, label)
 				}
 				changed = true
 			}
-		}
 
-		if probes[i].Host != "" {
-			dnsA, dnsB := formatDNSState(a), formatDNSState(b)
-			if dnsA != dnsB {
-				dnsAgg.add(dnsA, dnsB, label)
-				if isBase {
-					baseDNSAgg.add(dnsA, dnsB, label)
+			if a.DNSBypassEnabled || b.DNSBypassEnabled {
+				bypassA, bypassB := formatBypassState(a), formatBypassState(b)
+				if bypassA != bypassB {
+					bypassAgg.add(bypassA, bypassB, label)
+					if isBase {
+						baseBypassAgg.add(bypassA, bypassB, label)
+					}
+					changed = true
 				}
-				changed = true
 			}
-		}
 
-		if !changed {
-			report.UnchangedProbes++
-			if isBase {
-				baseUnchanged++
+			if chunk[j].Host != "" {
+				dnsA, dnsB := formatDNSState(a), formatDNSState(b)
+				if dnsA != dnsB {
+					dnsAgg.add(dnsA, dnsB, label)
+					if isBase {
+						baseDNSAgg.add(dnsA, dnsB, label)
+					}
+					changed = true
+				}
+			}
+
+			if !changed {
+				report.UnchangedProbes++
+				if isBase {
+					baseUnchanged++
+				}
 			}
 		}
 	}
@@ -148,6 +155,10 @@ func Diff(snapA, snapB *Snapshot, opts DiffOptions) DiffReport {
 }
 
 func collectMetrics(snap *Snapshot) ConfigMetrics {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	installSnapshotLocked(snap)
+
 	m := ConfigMetrics{
 		RuleCount:     len(snap.Config.Rules),
 		ProviderCount: len(snap.Providers),
@@ -171,11 +182,20 @@ func collectMetrics(snap *Snapshot) ConfigMetrics {
 }
 
 func collectDiffProbes(snapA, snapB *Snapshot, extra []string) ([]Query, []bool) {
-	hosts := make(map[string]bool)
-	ips := make(map[string]bool)
+	hosts := map[string]bool{
+		"rulekit-fallback.invalid": true,
+	}
+	ips := map[string]bool{
+		"198.51.100.254": true,
+	}
 
 	addSnap := func(snap *Snapshot, baseline bool) {
-		for _, e := range buildAuditEntries(snap) {
+		engineMu.Lock()
+		installSnapshotLocked(snap)
+		entries := buildAuditEntries(snap)
+		engineMu.Unlock()
+
+		for _, e := range entries {
 			dps, ipsList := ruleProbes(e)
 			for _, dp := range dps {
 				for _, h := range dp.hosts {

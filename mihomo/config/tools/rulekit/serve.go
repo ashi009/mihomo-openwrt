@@ -18,6 +18,9 @@ type ServerOptions struct {
 	ConfigB        string
 	CacheDir       string
 	RulesDir       string
+	RulesDirA      string
+	RulesDirB      string
+	StrictRulesDir bool
 	ManifestPath   string
 	AssertionsPath string
 	StaticDir      string
@@ -116,14 +119,24 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		opts.MaxSamples = 100
 	}
 
+	rulesDirA := opts.RulesDirA
+	if rulesDirA == "" {
+		rulesDirA = opts.RulesDir
+	}
+	rulesDirB := opts.RulesDirB
+	if rulesDirB == "" {
+		rulesDirB = opts.RulesDir
+	}
+
 	var snapA *Snapshot
 	var err error
 	if opts.ConfigA != "" {
 		snapA, err = LoadWithOptions(LoadOptions{
-			ConfigPath: opts.ConfigA,
-			CacheDir:   opts.CacheDir,
-			RulesDir:   opts.RulesDir,
-			Offline:    opts.Offline,
+			ConfigPath:     opts.ConfigA,
+			CacheDir:       opts.CacheDir,
+			RulesDir:       rulesDirA,
+			StrictRulesDir: opts.StrictRulesDir,
+			Offline:        opts.Offline,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("load ConfigA: %w", err)
@@ -131,10 +144,11 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 
 	snapB, err := LoadWithOptions(LoadOptions{
-		ConfigPath: opts.ConfigB,
-		CacheDir:   opts.CacheDir,
-		RulesDir:   opts.RulesDir,
-		Offline:    opts.Offline,
+		ConfigPath:     opts.ConfigB,
+		CacheDir:       opts.CacheDir,
+		RulesDir:       rulesDirB,
+		StrictRulesDir: opts.StrictRulesDir,
+		Offline:        opts.Offline,
 	})
 	if err != nil {
 		if snapA != nil {
@@ -167,7 +181,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 
 	if opts.ManifestPath != "" {
-		mv, err := loadManifestView(opts.ManifestPath, opts.RulesDir)
+		mv, err := loadManifestView(opts.ManifestPath, rulesDirB)
 		if err != nil {
 			_ = srv.Close()
 			return nil, err
@@ -217,7 +231,7 @@ func (s *Server) Diff() *DiffReport {
 }
 
 // Sim evaluates one query against the candidate snapshot and optional baseline snapshot.
-func (s *Server) Sim(req SimRequest) SimResponse {
+func (s *Server) Sim(req SimRequest) (SimResponse, error) {
 	all := true
 	if req.All != nil {
 		all = *req.All
@@ -230,14 +244,19 @@ func (s *Server) Sim(req SimRequest) SimResponse {
 		AllMatches:      all,
 		SelectOverrides: req.Select,
 	}
-	resp := SimResponse{
-		B: Eval(s.snapB, q),
+	resB, err := EvalChecked(s.snapB, q)
+	if err != nil {
+		return SimResponse{}, err
 	}
+	resp := SimResponse{B: resB}
 	if s.snapA != nil {
-		resA := Eval(s.snapA, q)
+		resA, err := EvalChecked(s.snapA, q)
+		if err != nil {
+			return SimResponse{}, err
+		}
 		resp.A = &resA
 	}
-	return resp
+	return resp, nil
 }
 
 // ServeHTTP dispatches HTTP API and optional static workbench requests.
@@ -260,12 +279,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleSim(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req SimRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeHTTPJSON(w, http.StatusOK, s.Sim(req))
+	resp, err := s.Sim(req)
+	if err != nil {
+		writeHTTPJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeHTTPJSON(w, http.StatusOK, resp)
 }
 
 func loadManifestView(manifestPath, rulesDir string) (*ManifestView, error) {

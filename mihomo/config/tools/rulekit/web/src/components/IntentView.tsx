@@ -1,14 +1,14 @@
 import { Table, TableRegion } from "@/components/ui/table";
-import type { AssertionStatus, ManifestView } from "@/types/rulekit";
+import type { AssertionStatus, ManifestView, SimRequest } from "@/types/rulekit";
 import { formatBytes, formatNumber, toneColorVar } from "@/lib/semantics";
 
 interface IntentViewProps {
   assertions?: AssertionStatus[];
   manifest?: ManifestView;
-  onSimulateHost: (host: string) => void;
+  onSimulate: (query: SimRequest) => void;
 }
 
-export function IntentView({ assertions, manifest, onSimulateHost }: IntentViewProps) {
+export function IntentView({ assertions, manifest, onSimulate }: IntentViewProps) {
   const cases = assertions ?? [];
   const passedCount = cases.filter((c) => c.passed).length;
 
@@ -57,10 +57,18 @@ export function IntentView({ assertions, manifest, onSimulateHost }: IntentViewP
                     <td data-label="测试域名">
                       <button
                         type="button"
-                        onClick={() => onSimulateHost(item.assertion.host)}
+                        onClick={() =>
+                          onSimulate({
+                            host: item.assertion.host,
+                            ip: item.assertion.ip,
+                            port: item.assertion.port,
+                            network: item.assertion.network,
+                            select: item.assertion.select,
+                          })
+                        }
                         className="font-mono text-[var(--accent)] hover:underline cursor-pointer"
                       >
-                        {item.assertion.host}
+                        {item.assertion.host || item.assertion.ip}
                       </button>
                     </td>
                     <td data-label="状态" className="font-semibold">

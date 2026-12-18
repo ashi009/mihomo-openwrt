@@ -1,6 +1,7 @@
 package rulekit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -86,7 +87,9 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 		return BuildReport{}, err
 	}
 	var m Manifest
-	if err := yaml.Unmarshal(raw, &m); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&m); err != nil {
 		return BuildReport{}, fmt.Errorf("parse manifest %s: %w", opts.ManifestPath, err)
 	}
 	if len(m.Sets) == 0 {
@@ -118,8 +121,8 @@ func Build(ctx context.Context, opts BuildOptions) (BuildReport, error) {
 	}
 
 	for idx, set := range m.Sets {
-		if set.Name == "" {
-			return BuildReport{}, fmt.Errorf("set[%d] missing name", idx)
+		if !isSafeSetName(set.Name) {
+			return BuildReport{}, fmt.Errorf("set[%d]: invalid set name %q (must match [a-z0-9][a-z0-9._-]* without '..')", idx, set.Name)
 		}
 		if _, exists := m.Sources[set.Name]; exists {
 			return BuildReport{}, fmt.Errorf("set %q collides with a source name", set.Name)
@@ -266,4 +269,21 @@ func fileDigest(path string) (int64, string, error) {
 		return 0, "", err
 	}
 	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func isSafeSetName(name string) bool {
+	if name == "" || strings.Contains(name, "..") {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
 }

@@ -1,11 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableRegion } from "@/components/ui/table";
 import { runSimulation } from "@/lib/api";
 import { classifyRouteTone, toneColorVar } from "@/lib/semantics";
-import type { Result, SimResponse } from "@/types/rulekit";
+import type { Result, SimRequest, SimResponse } from "@/types/rulekit";
 
 const PRESETS = [
   "openaiassets.blob.core.windows.net",
@@ -21,7 +21,7 @@ const PRESETS = [
 ];
 
 interface SimulatorViewProps {
-  initialTarget?: string | null;
+  initialQuery?: SimRequest | null;
   nameA?: string;
   nameB: string;
 }
@@ -30,51 +30,86 @@ function isIPLiteral(v: string): boolean {
   return /^(\d{1,3}\.){3}\d{1,3}$/.test(v) || v.includes(":");
 }
 
-export function SimulatorView({ initialTarget, nameA, nameB }: SimulatorViewProps) {
-  const [target, setTarget] = useState(initialTarget || "openaiassets.blob.core.windows.net");
-  const [ipOverride, setIpOverride] = useState("");
-  const [port, setPort] = useState("443");
-  const [network, setNetwork] = useState<"tcp" | "udp">("tcp");
+export function SimulatorView({ initialQuery, nameA, nameB }: SimulatorViewProps) {
+  const [target, setTarget] = useState(
+    initialQuery?.host || initialQuery?.ip || "openaiassets.blob.core.windows.net",
+  );
+  const [ipOverride, setIpOverride] = useState(
+    initialQuery?.host && initialQuery?.ip ? initialQuery.ip : "",
+  );
+  const [port, setPort] = useState(initialQuery?.port ? String(initialQuery.port) : "");
+  const [network, setNetwork] = useState<"tcp" | "udp">(
+    initialQuery?.network?.toLowerCase() === "udp" ? "udp" : "tcp",
+  );
+  const [selectOverrides, setSelectOverrides] = useState<Record<string, string> | undefined>(
+    initialQuery?.select,
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resp, setResp] = useState<SimResponse | null>(null);
+  const reqSeqRef = useRef(0);
 
-  const execute = async (rawTarget: string, ipVal = ipOverride) => {
-    const trimmed = rawTarget.trim();
-    if (!trimmed && !ipVal.trim()) return;
+  const execute = async (req: SimRequest) => {
+    const trimmedHost = req.host.trim();
+    const trimmedIP = req.ip?.trim() || "";
+    if (!trimmedHost && !trimmedIP) return;
 
-    const isIP = isIPLiteral(trimmed);
-    const parsedPort = Number(port) > 0 && Number(port) <= 65535 ? Number(port) : undefined;
-
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = await runSimulation({
-        host: isIP ? "" : trimmed,
-        ip: isIP ? trimmed : ipVal.trim() || undefined,
-        port: parsedPort,
-        network,
+        host: trimmedHost,
+        ip: trimmedIP || undefined,
+        port: req.port,
+        network: req.network,
+        select: req.select,
         all: true,
       });
+      if (seq !== reqSeqRef.current) return;
       setResp(data);
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    const t = initialTarget?.trim() || "openaiassets.blob.core.windows.net";
-    setTarget(t);
-    setIpOverride("");
-    void execute(t, "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialTarget]);
+    const q: SimRequest = initialQuery ?? { host: "openaiassets.blob.core.windows.net" };
+    const nextTarget = q.host || q.ip || "";
+    const nextIPOverride = q.host && q.ip ? q.ip : "";
+    const nextPort = q.port ? String(q.port) : "";
+    const nextNet: "tcp" | "udp" = q.network?.toLowerCase() === "udp" ? "udp" : "tcp";
+    setTarget(nextTarget);
+    setIpOverride(nextIPOverride);
+    setPort(nextPort);
+    setNetwork(nextNet);
+    setSelectOverrides(q.select);
+    void execute({
+      host: q.host || "",
+      ip: q.ip,
+      port: q.port,
+      network: q.network || nextNet,
+      select: q.select,
+    });
+  }, [initialQuery]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void execute(target);
+    const trimmed = target.trim();
+    const isIP = isIPLiteral(trimmed);
+    const parsedPort = Number(port) > 0 && Number(port) <= 65535 ? Number(port) : undefined;
+    void execute({
+      host: isIP ? "" : trimmed,
+      ip: isIP ? trimmed : ipOverride.trim() || undefined,
+      port: parsedPort,
+      network,
+      select: selectOverrides,
+    });
   };
 
   return (
@@ -157,10 +192,13 @@ export function SimulatorView({ initialTarget, nameA, nameB }: SimulatorViewProp
             <button
               key={preset}
               type="button"
-              onClick={() => {
+            onClick={() => {
                 setTarget(preset);
                 setIpOverride("");
-                void execute(preset, "");
+                setPort("");
+                setNetwork("tcp");
+                setSelectOverrides(undefined);
+                void execute({ host: preset, network: "tcp" });
               }}
               className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 font-mono text-[12px] text-[var(--muted-foreground)] hover:border-[var(--accent)] hover:text-[var(--foreground)] cursor-pointer transition-[border-color,color] duration-150"
             >

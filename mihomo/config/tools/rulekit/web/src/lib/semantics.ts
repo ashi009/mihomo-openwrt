@@ -1,3 +1,5 @@
+import type { SimRequest } from "@/types/rulekit";
+
 export type SemanticTone = "direct" | "ai" | "reject" | "proxy" | "warn";
 
 export function classifyRouteTone(label: string): SemanticTone {
@@ -5,16 +7,22 @@ export function classifyRouteTone(label: string): SemanticTone {
   if (s.includes("reject") || s.includes("广告") || s.includes("净化")) {
     return "reject";
   }
-  if (s.includes("ai") || s.includes("google ai")) {
-    return "ai";
-  }
   if (s.includes("direct") || s.includes("直连") || s.includes("tailscale")) {
     return "direct";
+  }
+  if (/\bai\b/.test(s) || s.includes("google ai")) {
+    return "ai";
   }
   if (s.includes("undecided")) {
     return "warn";
   }
   return "proxy";
+}
+
+export function toProbeSimRequest(sample: string): SimRequest {
+  const trimmed = sample.trim();
+  const isIP = /^(\d{1,3}\.){3}\d{1,3}$/.test(trimmed) || trimmed.includes(":");
+  return isIP ? { host: "", ip: trimmed } : { host: trimmed };
 }
 
 export function toneColorVar(tone: SemanticTone): string {
