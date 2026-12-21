@@ -8,7 +8,7 @@ Keep boundaries strict between repo-global build infrastructure and Mihomo domai
 - `//mihomo/` — **All Mihomo-specific runtime code, packaging, tests, and configuration**:
   - `//mihomo/component/` — First-class Go modules (`native/`, `smart/`, `tailnet/`), wired via Gazelle overrides in `MODULE.bazel`.
   - `//mihomo/config/lib/` — Generated schema bindings (`api/`) and declarative Jsonnet prototypes (`mihomo.libsonnet`).
-  - `//mihomo/config/template/` — Opinionated profile skeletons (`profile.libsonnet`).
+  - `//mihomo/config/template/` — Pure runtime skeletons (`runtime.libsonnet`: `FlClash`, `Native`).
   - `//mihomo/config/tools/` — Mihomo-specific config tooling (`genapi/`).
   - `//mihomo/rootfs/` — OpenWrt `procd` init, `fw4` firewall, and `sysupgrade` conffiles.
   - `//mihomo/tests/` — Feature-trimming and Linux Docker netns integration tests.

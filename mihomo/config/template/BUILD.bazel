@@ -1,8 +1,8 @@
 load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
 
 jsonnet_library(
-    name = "profile",
-    srcs = ["profile.libsonnet"],
+    name = "runtime",
+    srcs = ["runtime.libsonnet"],
     visibility = ["//visibility:public"],
     deps = ["//mihomo/config/lib:mihomo"],
 )
