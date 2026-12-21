@@ -1,27 +1,41 @@
+// Package rulekit loads Mihomo configurations and evaluates routing, DNS, and
+// audit checks against Mihomo's real matchers.
+//
+// Snapshot operations serialize access to Mihomo's process-global C.Path,
+// geodata URLs, log level, and tunnel state through engineMu.
 package rulekit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
+	"mime"
+	"net/http"
 	"net/netip"
+	"net/textproto"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/metacubex/mihomo/common/utils"
-	"github.com/metacubex/mihomo/component/resource"
+	"github.com/metacubex/mihomo/common/structure"
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/component/trie"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/dns"
+	// config.temporaryUpdateGeneral links to hub/executor via go:linkname.
 	_ "github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/rules"
@@ -31,11 +45,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// engineMu serializes operations that mutate mihomo's process-global C.Path, geodata, and tunnel state.
+const httpFetchTimeout = 20 * time.Second
+
+// engineMu serializes operations that mutate Mihomo's process-global C.Path,
+// geodata URLs, log level, and tunnel state.
 var (
-	engineMu   sync.Mutex
-	activeSnap *Snapshot
+	engineMu    sync.Mutex
+	activeSnap  *Snapshot
+	prevMode    tunnel.TunnelMode
+	hasPrevMode bool
 )
+
+var errSnapshotClosed = errors.New("snapshot is closed")
 
 // URLOverride redirects remote rule-provider URLs matching Prefix to local files under Dir.
 type URLOverride struct {
@@ -60,7 +81,7 @@ func ParseURLOverride(raw string) (URLOverride, error) {
 	return URLOverride{Prefix: prefix, Dir: dir}, nil
 }
 
-// LoadOptions configures loading an isolated mihomo Snapshot.
+// LoadOptions configures loading a Mihomo Snapshot.
 type LoadOptions struct {
 	ConfigPath   string
 	CacheDir     string
@@ -69,26 +90,43 @@ type LoadOptions struct {
 	ForceRefresh bool
 }
 
+type ruleProviderSpec struct {
+	Type      string              `provider:"type"`
+	Behavior  string              `provider:"behavior"`
+	Path      string              `provider:"path,omitempty"`
+	URL       string              `provider:"url,omitempty"`
+	Proxy     string              `provider:"proxy,omitempty"`
+	Format    string              `provider:"format,omitempty"`
+	SizeLimit int64               `provider:"size-limit,omitempty"`
+	Payload   []string            `provider:"payload,omitempty"`
+	Header    map[string][]string `provider:"header,omitempty"`
+}
+
 type classicalEntry struct {
 	raw      string
 	ruleType C.RuleType
 	typeName string
-	payload  string
 	rule     C.Rule
 }
 
 type providerMeta struct {
 	name           string
 	originalType   string
-	url            string
 	behavior       P.RuleBehavior
 	format         P.RuleFormat
-	localPath      string
-	sha256         string
+	stagedPath     string
 	inlinePayload  []string
 	domainEntries  []string
 	ipCIDREntries  []netip.Prefix
 	classicalRules []classicalEntry
+	rejectedRules  []string
+}
+
+type pendingCacheFile struct {
+	providerName string
+	rawURL       string
+	cacheDst     string
+	data         []byte
 }
 
 type dnsPolicyTarget struct {
@@ -103,20 +141,23 @@ type compiledDNSPolicy struct {
 	trie    *trie.DomainTrie[dnsPolicyTarget]
 }
 
-// Snapshot is an isolated, self-contained mihomo evaluation engine.
-// All mutable mihomo objects remain private so callers (CLI, future MCP) share one safe boundary.
+// Snapshot holds a parsed Mihomo configuration and staged rule-providers.
+// Calls against Snapshot serialize access to Mihomo's process-global tunnel state.
 type Snapshot struct {
-	configPath  string
 	cfg         *config.Config
+	ruleTexts   []string
 	providers   map[string]*providerMeta
 	stagingDir  string
 	dnsPolicies []compiledDNSPolicy
+	closed      bool
 }
 
-// Load parses opts.ConfigPath into an isolated Snapshot using URL overrides and cache/HTTP fetching.
+// Load parses opts.ConfigPath into a Snapshot using URL overrides and cache/HTTP fetching.
+// Local file proxy-providers are staged and initialized; remote HTTP proxy-providers are left
+// un-fetched so checks never dial remote subscriptions.
 func Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) {
-	if ctx == nil {
-		ctx = context.Background()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	absCfg, err := filepath.Abs(opts.ConfigPath)
 	if err != nil {
@@ -126,18 +167,19 @@ func Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	rawCfg, err := unmarshalRawConfigLocked(buf)
+	rawCfg, err := unmarshalRawConfig(buf)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal %s: %w", absCfg, err)
 	}
+	ruleTexts := slices.Clone(rawCfg.Rule)
 
 	stagingDir, err := os.MkdirTemp("", "rulekit-*")
 	if err != nil {
 		return nil, err
 	}
-	cleanupStaging := true
+	keepStaging := false
 	defer func() {
-		if cleanupStaging {
+		if !keepStaging {
 			_ = os.RemoveAll(stagingDir)
 		}
 	}()
@@ -145,19 +187,39 @@ func Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) {
 		return nil, err
 	}
 
-	metas, err := rewriteProviders(ctx, rawCfg, filepath.Dir(absCfg), stagingDir, opts)
+	metas, pendingCache, err := rewriteProviders(ctx, rawCfg, filepath.Dir(absCfg), stagingDir, opts)
 	if err != nil {
 		return nil, err
 	}
-	sanitizeRawConfig(rawCfg)
-	if opts.Offline {
-		if err := checkOfflineGeoRequirements(rawCfg, metas); err != nil {
-			return nil, err
+	if err := rewriteProxyProviders(rawCfg, filepath.Dir(absCfg), stagingDir); err != nil {
+		return nil, err
+	}
+	sanitizeRawConfig(rawCfg, opts.Offline)
+
+	fetchedProviders := make(map[string]string, len(pendingCache))
+	for _, entry := range pendingCache {
+		fetchedProviders[entry.providerName] = entry.rawURL
+	}
+	snap, err := loadLocked(absCfg, rawCfg, ruleTexts, metas, fetchedProviders, stagingDir, opts.Offline)
+	if err != nil {
+		return nil, err
+	}
+	keepStaging = true
+
+	// Publish fetched payloads to cache only after Mihomo has validated them.
+	for _, entry := range pendingCache {
+		if err := writeFileAtomic(entry.cacheDst, entry.data); err != nil {
+			_ = snap.Close()
+			return nil, fmt.Errorf("cache %s: %w", entry.cacheDst, err)
 		}
 	}
+	return snap, nil
+}
 
+func loadLocked(absCfg string, rawCfg *config.RawConfig, ruleTexts []string, metas map[string]*providerMeta, fetchedProviders map[string]string, stagingDir string, offline bool) (*Snapshot, error) {
 	engineMu.Lock()
 	defer engineMu.Unlock()
+
 	prevHome := C.Path.HomeDir()
 	defer C.SetHomeDir(prevHome)
 	prevLevel := log.Level()
@@ -165,38 +227,77 @@ func Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) {
 	defer log.SetLevel(prevLevel)
 	C.SetHomeDir(stagingDir)
 
-	cfg, parseErr := config.ParseRawConfig(rawCfg)
-	if parseErr != nil {
-		return nil, fmt.Errorf("parse %s: %w", absCfg, parseErr)
+	if offline {
+		defer disableGeodataDownloads()()
+	}
+
+	cfg, err := config.ParseRawConfig(rawCfg)
+	if err != nil {
+		if offline && isOfflineGeoError(err) {
+			return nil, fmt.Errorf("offline mode: geodata database unavailable (%w)", err)
+		}
+		return nil, fmt.Errorf("parse %s: %w", absCfg, err)
 	}
 
 	snap := &Snapshot{
-		configPath: absCfg,
 		cfg:        cfg,
+		ruleTexts:  ruleTexts,
 		providers:  metas,
 		stagingDir: stagingDir,
 	}
-	for _, name := range sortedKeys(cfg.RuleProviders) {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
+		pp := cfg.Providers[name]
+		if pp.VehicleType() == P.File {
+			if err := pp.Initial(); err != nil {
+				_ = closeProviders(cfg)
+				return nil, fmt.Errorf("initial proxy-provider %q: %w", name, err)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.RuleProviders)) {
 		rp := cfg.RuleProviders[name]
 		if err := rp.Initial(); err != nil {
-			cleanupStaging = false
-			engineMu.Unlock()
-			_ = snap.Close()
-			engineMu.Lock()
+			_ = closeProviders(cfg)
 			return nil, fmt.Errorf("initial rule-provider %q: %w", name, err)
 		}
-		if err := populateProviderEntries(metas[name], rp); err != nil {
-			cleanupStaging = false
-			engineMu.Unlock()
-			_ = snap.Close()
-			engineMu.Lock()
+		if rawURL, fetched := fetchedProviders[name]; fetched && rp.Count() == 0 {
+			_ = closeProviders(cfg)
+			return nil, fmt.Errorf("rule-provider %q: fetched payload from %s parsed 0 rules", name, rawURL)
+		}
+		if err := populateProviderEntries(metas[name], rp, offline); err != nil {
+			_ = closeProviders(cfg)
 			return nil, fmt.Errorf("inspect rule-provider %q: %w", name, err)
 		}
 	}
 
-	snap.dnsPolicies = compileDNSPolicies(cfg.DNS)
-	cleanupStaging = false
+	policies, err := compileDNSPolicies(cfg.DNS)
+	if err != nil {
+		_ = closeProviders(cfg)
+		return nil, fmt.Errorf("compile dns policies: %w", err)
+	}
+	snap.dnsPolicies = policies
 	return snap, nil
+}
+
+func disableGeodataDownloads() func() {
+	prevGeoIP := geodata.GeoIpUrl()
+	prevMMDB := geodata.MmdbUrl()
+	prevASN := geodata.ASNUrl()
+	prevGeoSite := geodata.GeoSiteUrl()
+	geodata.SetGeoIpUrl("offline://disabled")
+	geodata.SetMmdbUrl("offline://disabled")
+	geodata.SetASNUrl("offline://disabled")
+	geodata.SetGeoSiteUrl("offline://disabled")
+	return func() {
+		geodata.SetGeoIpUrl(prevGeoIP)
+		geodata.SetMmdbUrl(prevMMDB)
+		geodata.SetASNUrl(prevASN)
+		geodata.SetGeoSiteUrl(prevGeoSite)
+	}
+}
+
+func isOfflineGeoError(err error) bool {
+	return strings.Contains(err.Error(), "offline://disabled") || strings.Contains(err.Error(), `unsupported protocol scheme "offline"`)
 }
 
 // Close clears global tunnel references held by this Snapshot, stops providers, and deletes staging files.
@@ -205,44 +306,98 @@ func (s *Snapshot) Close() error {
 		return nil
 	}
 	engineMu.Lock()
+	if s.closed {
+		engineMu.Unlock()
+		return nil
+	}
+	s.closed = true
 	if activeSnap == s {
 		tunnel.UpdateRules(nil, nil, nil)
 		tunnel.UpdateProxies(nil, nil)
+		if hasPrevMode {
+			tunnel.SetMode(prevMode)
+			hasPrevMode = false
+		}
 		activeSnap = nil
 	}
+	cfg := s.cfg
+	stagingDir := s.stagingDir
+	s.cfg = nil
 	engineMu.Unlock()
 
-	var firstErr error
-	if s.cfg != nil {
-		for _, rp := range s.cfg.RuleProviders {
-			if closer, ok := rp.(interface{ Close() error }); ok {
-				if err := closer.Close(); err != nil && firstErr == nil {
-					firstErr = err
-				}
+	var errs []error
+	if err := closeProviders(cfg); err != nil {
+		errs = append(errs, err)
+	}
+	if stagingDir != "" {
+		if err := os.RemoveAll(stagingDir); err != nil {
+			errs = append(errs, err)
+		} else {
+			engineMu.Lock()
+			s.stagingDir = ""
+			engineMu.Unlock()
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func closeProviders(cfg *config.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	var errs []error
+	for _, rp := range cfg.RuleProviders {
+		if closer, ok := rp.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
-	if s.stagingDir != "" {
-		if err := os.RemoveAll(s.stagingDir); err != nil && firstErr == nil {
-			firstErr = err
+	for _, pp := range cfg.Providers {
+		if closer, ok := pp.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, err)
+			}
 		}
-		s.stagingDir = ""
 	}
-	return firstErr
+	return errors.Join(errs...)
 }
 
-// CachePath returns the deterministic local cache path for a remote provider URL.
-func CachePath(cacheDir, rawURL string) string {
-	sum := sha256.Sum256([]byte(rawURL))
-	prefix := hex.EncodeToString(sum[:8])
+func (s *Snapshot) ruleText(idx int, rule C.Rule) string {
+	if idx >= 0 && idx < len(s.ruleTexts) {
+		return strings.TrimSpace(s.ruleTexts[idx])
+	}
+	if rule.Payload() != "" {
+		return fmt.Sprintf("%s,%s,%s", rule.RuleType().String(), rule.Payload(), rule.Adapter())
+	}
+	return fmt.Sprintf("%s,%s", rule.RuleType().String(), rule.Adapter())
+}
+
+func cachePath(cacheDir, rawURL string, headers map[string][]string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(rawURL))
+	if len(headers) > 0 {
+		canon := make(map[string][]string, len(headers))
+		for k, vals := range headers {
+			ck := textproto.CanonicalMIMEHeaderKey(k)
+			canon[ck] = append(canon[ck], vals...)
+		}
+		for _, ck := range slices.Sorted(maps.Keys(canon)) {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(ck))
+			for _, v := range canon[ck] {
+				_, _ = h.Write([]byte{0})
+				_, _ = h.Write([]byte(v))
+			}
+		}
+	}
+	prefix := hex.EncodeToString(h.Sum(nil)[:8])
 	base := "rules"
-	if idx := strings.LastIndex(rawURL, "/"); idx >= 0 && idx+1 < len(rawURL) {
-		base = rawURL[idx+1:]
+	if u, err := url.Parse(rawURL); err == nil {
+		if b := path.Base(u.Path); b != "." && b != "/" && b != "" {
+			base = sanitizeFilename(b)
+		}
 	}
-	if q := strings.IndexAny(base, "?#"); q >= 0 {
-		base = base[:q]
-	}
-	base = sanitizeFilename(base)
 	if base == "" {
 		base = "rules"
 	}
@@ -250,44 +405,61 @@ func CachePath(cacheDir, rawURL string) string {
 }
 
 func sanitizeFilename(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
+	cleaned := strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
-			b.WriteRune(r)
+			return r
 		default:
-			b.WriteByte('_')
+			return '_'
 		}
-	}
-	return strings.Trim(b.String(), "._")
+	}, s)
+	return strings.Trim(cleaned, "._")
 }
 
-func ensureCachedURL(ctx context.Context, rawURL, cacheDir string, offline, force bool) (string, error) {
-	if cacheDir == "" {
-		return "", fmt.Errorf("cache directory is required for %s", rawURL)
-	}
-	dst := CachePath(cacheDir, rawURL)
-	if !force {
-		if info, err := os.Stat(dst); err == nil && !info.IsDir() && info.Size() > 0 {
-			return filepath.Abs(dst)
-		}
-	}
-	if offline {
-		return "", fmt.Errorf("offline mode: cached file missing for %s (expected %s)", rawURL, dst)
-	}
-	vehicle := resource.NewHTTPVehicle(rawURL, dst, "", nil, resource.DefaultHttpTimeout, 0)
-	buf, _, err := vehicle.Read(ctx, utils.HashType{})
+func fetchHTTPURL(ctx context.Context, rawURL string, headers map[string][]string, sizeLimit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("fetch %s: %w", rawURL, err)
+		return nil, err
 	}
-	if err := writeFileAtomic(dst, buf); err != nil {
-		return "", fmt.Errorf("cache %s: %w", rawURL, err)
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
 	}
-	return filepath.Abs(dst)
+	client := &http.Client{Timeout: httpFetchTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", rawURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("fetch %s: unexpected status %s", rawURL, resp.Status)
+	}
+	if mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); strings.EqualFold(mediaType, "text/html") || strings.EqualFold(mediaType, "application/xhtml+xml") {
+		return nil, fmt.Errorf("fetch %s: unexpected HTML response (%s)", rawURL, mediaType)
+	}
+	var reader io.Reader = resp.Body
+	if sizeLimit > 0 {
+		reader = io.LimitReader(resp.Body, sizeLimit+1)
+	}
+	buf, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", rawURL, err)
+	}
+	if sizeLimit > 0 && int64(len(buf)) > sizeLimit {
+		return nil, fmt.Errorf("fetch %s: response exceeds size-limit %d", rawURL, sizeLimit)
+	}
+	if len(bytes.TrimSpace(buf)) == 0 {
+		return nil, fmt.Errorf("fetch %s: empty response body", rawURL)
+	}
+	head := strings.ToLower(string(bytes.TrimSpace(buf[:min(len(buf), 64)])))
+	if strings.HasPrefix(head, "<!doctype html") || strings.HasPrefix(head, "<html") {
+		return nil, fmt.Errorf("fetch %s: response body looks like HTML", rawURL)
+	}
+	return buf, nil
 }
 
-func resolveURLOverride(rawURL string, overrides []URLOverride) (pathStr string, matched bool, err error) {
+func matchURLOverride(rawURL string, overrides []URLOverride) (URLOverride, string, bool, error) {
 	bestLen := -1
 	var best URLOverride
 	for _, ov := range overrides {
@@ -297,7 +469,7 @@ func resolveURLOverride(rawURL string, overrides []URLOverride) (pathStr string,
 		}
 	}
 	if bestLen < 0 {
-		return "", false, nil
+		return URLOverride{}, "", false, nil
 	}
 	rel := strings.TrimPrefix(rawURL, best.Prefix)
 	if q := strings.IndexAny(rel, "?#"); q >= 0 {
@@ -305,149 +477,210 @@ func resolveURLOverride(rawURL string, overrides []URLOverride) (pathStr string,
 	}
 	rel = strings.TrimLeft(rel, "/")
 	if rel == "" {
-		return "", true, fmt.Errorf("override %s=%s matched %s with empty relative path", best.Prefix, best.Dir, rawURL)
+		return best, "", true, fmt.Errorf("override %s=%s matched %s with empty relative path", best.Prefix, best.Dir, rawURL)
 	}
-	cleaned := strings.TrimPrefix(path.Clean("/"+rel), "/")
-	if cleaned == "" || cleaned == "." {
-		return "", true, fmt.Errorf("override %s=%s resolved invalid path for %s", best.Prefix, best.Dir, rawURL)
+	if strings.ContainsRune(rel, '\\') {
+		return best, "", true, fmt.Errorf("override path rejected for %s: contains backslash", rawURL)
 	}
-	absDir, err := filepath.Abs(best.Dir)
-	if err != nil {
-		return "", true, err
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return best, "", true, fmt.Errorf("override path escapes %s: %s", best.Dir, rawURL)
+		}
 	}
-	candidate := filepath.Join(absDir, filepath.FromSlash(cleaned))
-	absCandidate, err := filepath.Abs(candidate)
-	if err != nil {
-		return "", true, err
-	}
-	relCheck, err := filepath.Rel(absDir, absCandidate)
-	if err != nil || strings.HasPrefix(relCheck, "..") {
-		return "", true, fmt.Errorf("override path escapes %s: %s", absDir, rawURL)
-	}
-	info, err := os.Stat(absCandidate)
-	if err != nil || info.IsDir() {
-		return "", true, fmt.Errorf("override file missing for %s (expected %s)", rawURL, absCandidate)
-	}
-	return absCandidate, true, nil
+	return best, rel, true, nil
 }
 
-func rewriteProviders(ctx context.Context, rawCfg *config.RawConfig, cfgDir, stagingDir string, opts LoadOptions) (map[string]*providerMeta, error) {
+func stageOverrideFile(rawURL string, overrides []URLOverride, idx int, name, stagingDir string, meta *providerMeta, mapping map[string]any) (bool, error) {
+	ov, rel, matched, err := matchURLOverride(rawURL, overrides)
+	if !matched || err != nil {
+		return matched, err
+	}
+	absDir, err := filepath.Abs(ov.Dir)
+	if err != nil {
+		return true, err
+	}
+	root, err := os.OpenRoot(absDir)
+	if err != nil {
+		return true, fmt.Errorf("open override dir %s: %w", absDir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.Open(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, fmt.Errorf("override file missing for %s (expected %s)", rawURL, filepath.Join(absDir, filepath.FromSlash(rel)))
+		}
+		return true, fmt.Errorf("override path rejected for %s: %w", rawURL, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return true, fmt.Errorf("stat override file for %s: %w", rawURL, err)
+	}
+	if info.IsDir() {
+		return true, fmt.Errorf("override file is a directory for %s (expected %s)", rawURL, filepath.Join(absDir, filepath.FromSlash(rel)))
+	}
+	return true, stageProviderReader(f, idx, name, stagingDir, meta, mapping)
+}
+
+func rewriteProviders(ctx context.Context, rawCfg *config.RawConfig, cfgDir, stagingDir string, opts LoadOptions) (map[string]*providerMeta, []pendingCacheFile, error) {
 	metas := make(map[string]*providerMeta, len(rawCfg.RuleProvider))
-	names := sortedKeys(rawCfg.RuleProvider)
-	for idx, name := range names {
+	var pendingCache []pendingCacheFile
+	dec := structure.NewDecoder(structure.Option{TagName: "provider", WeaklyTypedInput: true})
+
+	for idx, name := range slices.Sorted(maps.Keys(rawCfg.RuleProvider)) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		mapping := rawCfg.RuleProvider[name]
-		origType, _ := mapping["type"].(string)
-		behaviorStr, _ := mapping["behavior"].(string)
-		behavior, err := P.ParseBehavior(behaviorStr)
-		if err != nil {
-			return nil, fmt.Errorf("rule-provider %q invalid behavior %q: %w", name, behaviorStr, err)
+		if mapping == nil {
+			return nil, nil, fmt.Errorf("rule-provider %q: empty configuration", name)
 		}
-		formatStr, _ := mapping["format"].(string)
-		if formatStr == "" {
-			formatStr = "yaml"
+		var spec ruleProviderSpec
+		if err := dec.Decode(mapping, &spec); err != nil {
+			return nil, nil, fmt.Errorf("rule-provider %q: %w", name, err)
 		}
-		format, err := P.ParseRuleFormat(formatStr)
+		behavior, err := P.ParseBehavior(spec.Behavior)
 		if err != nil {
-			return nil, fmt.Errorf("rule-provider %q invalid format %q: %w", name, formatStr, err)
+			return nil, nil, fmt.Errorf("rule-provider %q invalid behavior %q: %w", name, spec.Behavior, err)
+		}
+		format, err := P.ParseRuleFormat(spec.Format)
+		if err != nil {
+			return nil, nil, fmt.Errorf("rule-provider %q invalid format %q: %w", name, spec.Format, err)
 		}
 
 		meta := &providerMeta{
 			name:         name,
-			originalType: origType,
+			originalType: spec.Type,
 			behavior:     behavior,
 			format:       format,
 		}
 
-		switch origType {
+		switch spec.Type {
 		case "inline":
-			if payload, ok := mapping["payload"]; ok {
-				lines, err := toStringSlice(payload)
-				if err != nil {
-					return nil, fmt.Errorf("rule-provider %q payload: %w", name, err)
-				}
-				meta.inlinePayload = lines
-			}
+			meta.inlinePayload = slices.Clone(spec.Payload)
 		case "http":
-			rawURL, _ := mapping["url"].(string)
-			meta.url = rawURL
-			resolvedPath, matched, err := resolveURLOverride(rawURL, opts.Overrides)
+			matched, err := stageOverrideFile(spec.URL, opts.Overrides, idx, name, stagingDir, meta, mapping)
 			if err != nil {
-				return nil, fmt.Errorf("rule-provider %q: %w", name, err)
+				return nil, nil, fmt.Errorf("rule-provider %q: %w", name, err)
 			}
 			if !matched {
-				resolvedPath, err = ensureCachedURL(ctx, rawURL, opts.CacheDir, opts.Offline, opts.ForceRefresh)
-				if err != nil {
-					return nil, fmt.Errorf("rule-provider %q: %w", name, err)
+				if spec.Proxy != "" {
+					return nil, nil, fmt.Errorf("rule-provider %q: proxy %q is not supported by rulekit (use --override or pre-populate --cache)", name, spec.Proxy)
+				}
+				if opts.CacheDir == "" {
+					return nil, nil, fmt.Errorf("rule-provider %q: cache directory is required for %s", name, spec.URL)
+				}
+				dst := cachePath(opts.CacheDir, spec.URL, spec.Header)
+				cached := false
+				if !opts.ForceRefresh {
+					info, statErr := os.Stat(dst)
+					if statErr == nil {
+						if info.IsDir() {
+							return nil, nil, fmt.Errorf("rule-provider %q: cache path is a directory: %s", name, dst)
+						}
+						if spec.SizeLimit > 0 && info.Size() > spec.SizeLimit {
+							return nil, nil, fmt.Errorf("rule-provider %q: cached file exceeds size-limit %d", name, spec.SizeLimit)
+						}
+						if info.Size() > 0 {
+							f, err := os.Open(dst)
+							if err != nil {
+								return nil, nil, fmt.Errorf("rule-provider %q: open cache %s: %w", name, dst, err)
+							}
+							err = stageProviderReader(f, idx, name, stagingDir, meta, mapping)
+							_ = f.Close()
+							if err != nil {
+								return nil, nil, fmt.Errorf("stage rule-provider %q: %w", name, err)
+							}
+							cached = true
+						}
+					} else if !errors.Is(statErr, fs.ErrNotExist) {
+						return nil, nil, fmt.Errorf("rule-provider %q: stat cache %s: %w", name, dst, statErr)
+					}
+				}
+				if !cached {
+					if opts.Offline {
+						return nil, nil, fmt.Errorf("rule-provider %q: offline mode: cached file missing for %s (expected %s)", name, spec.URL, dst)
+					}
+					data, err := fetchHTTPURL(ctx, spec.URL, spec.Header, spec.SizeLimit)
+					if err != nil {
+						return nil, nil, fmt.Errorf("rule-provider %q: %w", name, err)
+					}
+					if err := stageProviderReader(bytes.NewReader(data), idx, name, stagingDir, meta, mapping); err != nil {
+						return nil, nil, fmt.Errorf("stage rule-provider %q: %w", name, err)
+					}
+					pendingCache = append(pendingCache, pendingCacheFile{
+						providerName: name,
+						rawURL:       spec.URL,
+						cacheDst:     dst,
+						data:         data,
+					})
 				}
 			}
-			if err := stageProviderFile(resolvedPath, idx, name, stagingDir, meta, mapping); err != nil {
-				return nil, fmt.Errorf("stage rule-provider %q: %w", name, err)
-			}
 		case "file":
-			rawPath, _ := mapping["path"].(string)
-			if rawPath == "" {
-				return nil, fmt.Errorf("rule-provider %q has type=file without path", name)
+			if spec.Path == "" {
+				return nil, nil, fmt.Errorf("rule-provider %q has type=file without path", name)
 			}
-			absFile := rawPath
-			if !filepath.IsAbs(absFile) {
-				absFile = filepath.Join(cfgDir, rawPath)
+			filePath := spec.Path
+			if !filepath.IsAbs(filePath) {
+				filePath = filepath.Join(cfgDir, spec.Path)
 			}
-			absFile, err = filepath.Abs(absFile)
+			info, err := os.Stat(filePath)
 			if err != nil {
-				return nil, fmt.Errorf("rule-provider %q path: %w", name, err)
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil, nil, fmt.Errorf("rule-provider %q file not found: %s", name, filePath)
+				}
+				return nil, nil, fmt.Errorf("rule-provider %q stat %s: %w", name, filePath, err)
 			}
-			if info, err := os.Stat(absFile); err != nil || info.IsDir() {
-				return nil, fmt.Errorf("rule-provider %q file not found: %s", name, absFile)
+			if info.IsDir() {
+				return nil, nil, fmt.Errorf("rule-provider %q path is a directory: %s", name, filePath)
 			}
-			if err := stageProviderFile(absFile, idx, name, stagingDir, meta, mapping); err != nil {
-				return nil, fmt.Errorf("stage rule-provider %q: %w", name, err)
+			f, err := os.Open(filePath)
+			if err != nil {
+				return nil, nil, fmt.Errorf("rule-provider %q open %s: %w", name, filePath, err)
+			}
+			err = stageProviderReader(f, idx, name, stagingDir, meta, mapping)
+			_ = f.Close()
+			if err != nil {
+				return nil, nil, fmt.Errorf("stage rule-provider %q: %w", name, err)
 			}
 		default:
-			return nil, fmt.Errorf("rule-provider %q unsupported type %q", name, origType)
+			return nil, nil, fmt.Errorf("rule-provider %q unsupported type %q", name, spec.Type)
 		}
 
 		metas[name] = meta
 	}
-	return metas, nil
+	return metas, pendingCache, nil
 }
 
-func stageProviderFile(srcPath string, idx int, name, stagingDir string, meta *providerMeta, mapping map[string]any) error {
+func stageProviderReader(r io.Reader, idx int, name, stagingDir string, meta *providerMeta, mapping map[string]any) error {
 	relStage := filepath.Join("providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
 	dstPath := filepath.Join(stagingDir, relStage)
-	sumHex, err := copyFileWithSHA256(srcPath, dstPath)
-	if err != nil {
+	if err := copyFile(r, dstPath); err != nil {
 		return err
 	}
-	meta.localPath = srcPath
-	meta.sha256 = sumHex
+	meta.stagedPath = dstPath
 	mapping["type"] = "file"
 	mapping["path"] = relStage
 	mapping["interval"] = 0
 	delete(mapping, "url")
 	delete(mapping, "proxy")
 	delete(mapping, "header")
+	delete(mapping, "size-limit")
 	return nil
 }
 
-func copyFileWithSHA256(srcPath, dstPath string) (string, error) {
-	in, err := os.Open(srcPath)
+func copyFile(in io.Reader, dstPath string) (err error) {
+	out, err := os.Create(dstPath)
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
-		_ = out.Close()
-		return "", err
-	}
-	if err := out.Close(); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	defer func() {
+		err = errors.Join(err, out.Close())
+	}()
+	_, err = io.Copy(out, in)
+	return err
 }
 
 func writeFileAtomic(dst string, data []byte) error {
@@ -458,86 +691,92 @@ func writeFileAtomic(dst string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
 	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
 	}()
 	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return os.Rename(tmp.Name(), dst)
 }
 
-func unmarshalRawConfigLocked(buf []byte) (*config.RawConfig, error) {
+func unmarshalRawConfig(buf []byte) (*config.RawConfig, error) {
 	engineMu.Lock()
 	defer engineMu.Unlock()
 	return config.UnmarshalRawConfig(buf)
 }
 
-func checkOfflineGeoRequirements(rawCfg *config.RawConfig, metas map[string]*providerMeta) error {
-	checkRuleLine := func(scope, ruleLine string) error {
-		tp, _, _, _ := RC.ParseRulePayload(ruleLine, false)
-		switch tp {
-		case "GEOSITE", "GEOIP", "SRC-GEOIP", "IP-ASN", "SRC-IP-ASN":
-			return fmt.Errorf("offline mode: %s %q requires remote geodata database", scope, ruleLine)
-		}
+func rewriteProxyProviders(rawCfg *config.RawConfig, cfgDir, stagingDir string) error {
+	if len(rawCfg.ProxyProvider) == 0 {
 		return nil
 	}
-	for _, ruleLine := range rawCfg.Rule {
-		if err := checkRuleLine("rule", ruleLine); err != nil {
-			return err
+	stageSubdir := filepath.Join(stagingDir, "proxy-providers")
+	for idx, name := range slices.Sorted(maps.Keys(rawCfg.ProxyProvider)) {
+		mapping := rawCfg.ProxyProvider[name]
+		if mapping == nil {
+			return fmt.Errorf("proxy-provider %q: empty configuration", name)
 		}
-	}
-	for subName, ruleLines := range rawCfg.SubRules {
-		for _, ruleLine := range ruleLines {
-			if err := checkRuleLine("sub-rule "+subName, ruleLine); err != nil {
-				return err
-			}
+		mapping["interval"] = 0
+		if hc, ok := mapping["health-check"].(map[string]any); ok {
+			hc["enable"] = false
 		}
-	}
-	for _, meta := range metas {
-		if meta.behavior != P.Classical {
+		tp, _ := mapping["type"].(string)
+		if tp != "file" {
 			continue
 		}
-		lines := meta.inlinePayload
-		if meta.originalType != "inline" && meta.localPath != "" {
-			if buf, err := os.ReadFile(meta.localPath); err == nil {
-				lines, _ = parseRuleLines(buf, meta.format)
-			}
+		rawPath, _ := mapping["path"].(string)
+		if rawPath == "" {
+			return fmt.Errorf("proxy-provider %q has type=file without path", name)
 		}
-		for _, ruleLine := range lines {
-			if err := checkRuleLine("provider "+meta.name, ruleLine); err != nil {
-				return err
-			}
+		filePath := rawPath
+		if !filepath.IsAbs(filePath) {
+			filePath = filepath.Join(cfgDir, rawPath)
 		}
-	}
-	if rawCfg.DNS.NameServerPolicy != nil {
-		for pair := rawCfg.DNS.NameServerPolicy.Oldest(); pair != nil; pair = pair.Next() {
-			lower := strings.ToLower(strings.TrimSpace(pair.Key))
-			if strings.HasPrefix(lower, "geosite:") {
-				return fmt.Errorf("offline mode: nameserver-policy %q requires remote geodata database", pair.Key)
+		info, err := os.Stat(filePath)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("proxy-provider %q file not found: %s", name, filePath)
 			}
+			return fmt.Errorf("proxy-provider %q stat %s: %w", name, filePath, err)
 		}
+		if info.IsDir() {
+			return fmt.Errorf("proxy-provider %q path is a directory: %s", name, filePath)
+		}
+		if err := os.MkdirAll(stageSubdir, 0o755); err != nil {
+			return err
+		}
+		relStage := filepath.Join("proxy-providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
+		f, err := os.Open(filePath)
+		if err != nil {
+			return fmt.Errorf("proxy-provider %q open %s: %w", name, filePath, err)
+		}
+		err = copyFile(f, filepath.Join(stagingDir, relStage))
+		_ = f.Close()
+		if err != nil {
+			return fmt.Errorf("stage proxy-provider %q: %w", name, err)
+		}
+		mapping["path"] = relStage
 	}
 	return nil
 }
 
-func sanitizeRawConfig(rawCfg *config.RawConfig) {
+func sanitizeRawConfig(rawCfg *config.RawConfig, offline bool) {
 	rawCfg.Tailnet.Enable = false
 	rawCfg.Profile.StoreSelected = false
 	rawCfg.Profile.StoreFakeIP = false
 	rawCfg.GeoAutoUpdate = false
+	if offline {
+		rawCfg.GeoXUrl = config.RawGeoXUrl{
+			GeoIp:   "offline://disabled",
+			Mmdb:    "offline://disabled",
+			ASN:     "offline://disabled",
+			GeoSite: "offline://disabled",
+		}
+	}
 	if cp := rawCfg.Tun.CapturePolicy; cp != nil {
 		if len(cp.SourceInterfaces) > 0 {
 			cp.SourceInterfaces = nil
@@ -548,10 +787,14 @@ func sanitizeRawConfig(rawCfg *config.RawConfig) {
 	}
 }
 
-func populateProviderEntries(meta *providerMeta, rp P.RuleProvider) error {
+type mrsDumper interface {
+	DumpMrs(func(string) bool)
+}
+
+func populateProviderEntries(meta *providerMeta, rp P.RuleProvider, offline bool) error {
 	switch meta.behavior {
 	case P.Domain:
-		dumper, ok := rp.Strategy().(interface{ DumpMrs(func(string) bool) })
+		dumper, ok := rp.Strategy().(mrsDumper)
 		if !ok {
 			return errors.New("domain strategy missing DumpMrs")
 		}
@@ -560,7 +803,7 @@ func populateProviderEntries(meta *providerMeta, rp P.RuleProvider) error {
 			return true
 		})
 	case P.IPCIDR:
-		dumper, ok := rp.Strategy().(interface{ DumpMrs(func(string) bool) })
+		dumper, ok := rp.Strategy().(mrsDumper)
 		if !ok {
 			return errors.New("ipcidr strategy missing DumpMrs")
 		}
@@ -582,7 +825,7 @@ func populateProviderEntries(meta *providerMeta, rp P.RuleProvider) error {
 		if meta.originalType == "inline" {
 			lines = meta.inlinePayload
 		} else {
-			buf, err := os.ReadFile(meta.localPath)
+			buf, err := os.ReadFile(meta.stagedPath)
 			if err != nil {
 				return err
 			}
@@ -592,20 +835,27 @@ func populateProviderEntries(meta *providerMeta, rp P.RuleProvider) error {
 			}
 		}
 		for _, line := range lines {
+			if line == "" {
+				continue
+			}
 			tp, payload, _, params := RC.ParseRulePayload(line, false)
 			switch tp {
 			case "MATCH", "RULE-SET", "SUB-RULE":
+				meta.rejectedRules = append(meta.rejectedRules, line)
 				continue
 			}
 			parsed, err := rules.ParseRule(tp, payload, "", params, nil)
 			if err != nil {
+				if offline && isOfflineGeoError(err) {
+					return fmt.Errorf("offline mode: classical rule %q requires remote geodata: %w", line, err)
+				}
+				meta.rejectedRules = append(meta.rejectedRules, line)
 				continue
 			}
 			meta.classicalRules = append(meta.classicalRules, classicalEntry{
 				raw:      line,
 				ruleType: parsed.RuleType(),
 				typeName: tp,
-				payload:  payload,
 				rule:     parsed,
 			})
 		}
@@ -613,66 +863,81 @@ func populateProviderEntries(meta *providerMeta, rp P.RuleProvider) error {
 	return nil
 }
 
-type yamlRulePayload struct {
-	Payload []string `yaml:"payload"`
-	Rules   []string `yaml:"rules"`
-}
-
+// parseRuleLines mirrors Mihomo's rules/provider.rulesParse semantics so audit
+// counts and classical entries match what Mihomo actually loads.
 func parseRuleLines(buf []byte, format P.RuleFormat) ([]string, error) {
 	switch format {
 	case P.TextRule:
-		return filterNonEmptyLines(strings.Split(string(buf), "\n")), nil
+		var out []string
+		for line := range strings.Lines(string(buf)) {
+			s := strings.TrimSpace(line)
+			if s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, "//") {
+				continue
+			}
+			out = append(out, s)
+		}
+		return out, nil
 	case P.YamlRule:
-		var doc yamlRulePayload
-		if err := yaml.Unmarshal(buf, &doc); err != nil {
-			return nil, err
+		var out []string
+		var header bytes.Buffer
+		var schema RP.RulePayload
+		headerLen := 0
+		s := 0
+		for s < len(buf) {
+			line := buf[s:]
+			if i := bytes.IndexByte(line, '\n'); i >= 0 {
+				line = buf[s : s+i+1]
+				s += i + 1
+			} else {
+				s = len(buf)
+				if headerLen == 0 {
+					return nil, RP.ErrNoPayload
+				}
+			}
+			trimLine := bytes.TrimSpace(line)
+			if len(trimLine) == 0 || trimLine[0] == '#' {
+				continue
+			}
+			header.Write(line)
+			if headerLen == 0 {
+				headerLen = header.Len()
+				header.WriteString("  - ''")
+				schema = RP.RulePayload{}
+				err := yaml.Unmarshal(header.Bytes(), &schema)
+				header.Truncate(headerLen)
+				if err == nil && (len(schema.Rules) > 0 || len(schema.Payload) > 0) {
+					continue
+				}
+				header.Reset()
+				headerLen = 0
+				continue
+			}
+			schema = RP.RulePayload{}
+			err := yaml.Unmarshal(header.Bytes(), &schema)
+			header.Truncate(headerLen)
+			if err != nil {
+				continue
+			}
+			var str string
+			if len(schema.Rules) > 0 {
+				str = schema.Rules[0]
+			}
+			if len(schema.Payload) > 0 {
+				str = schema.Payload[0]
+			}
+			if str != "" {
+				out = append(out, str)
+			}
 		}
-		if len(doc.Payload) > 0 {
-			return filterNonEmptyLines(doc.Payload), nil
-		}
-		if len(doc.Rules) > 0 {
-			return filterNonEmptyLines(doc.Rules), nil
-		}
-		return nil, RP.ErrNoPayload
+		return out, nil
 	default:
 		return nil, fmt.Errorf("unsupported rule format for text/yaml parsing: %s", format.String())
 	}
 }
 
-func filterNonEmptyLines(lines []string) []string {
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		s := strings.TrimSpace(line)
-		if s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, "//") {
-			continue
-		}
-		out = append(out, s)
-	}
-	return out
-}
-
-func toStringSlice(v any) ([]string, error) {
-	switch val := v.(type) {
-	case []string:
-		return append([]string(nil), val...), nil
-	case []any:
-		out := make([]string, 0, len(val))
-		for _, item := range val {
-			s, ok := item.(string)
-			if !ok {
-				return nil, fmt.Errorf("non-string payload entry %T", item)
-			}
-			out = append(out, s)
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("unexpected payload type %T", v)
-	}
-}
-
-func compileDNSPolicies(dnsCfg *config.DNS) []compiledDNSPolicy {
+func compileDNSPolicies(dnsCfg *config.DNS) ([]compiledDNSPolicy, error) {
 	if dnsCfg == nil || len(dnsCfg.NameServerPolicy) == 0 {
-		return nil
+		return nil, nil
 	}
 	var compiled []compiledDNSPolicy
 	var currentTrie *trie.DomainTrie[dnsPolicyTarget]
@@ -697,13 +962,15 @@ func compileDNSPolicies(dnsCfg *config.DNS) []compiledDNSPolicy {
 		if currentTrie == nil {
 			currentTrie = trie.New[dnsPolicyTarget]()
 		}
-		_ = currentTrie.Insert(p.Domain, dnsPolicyTarget{
+		if err := currentTrie.Insert(p.Domain, dnsPolicyTarget{
 			label:   p.Domain,
 			servers: servers,
-		})
+		}); err != nil {
+			return nil, fmt.Errorf("insert dns policy %q: %w", p.Domain, err)
+		}
 	}
 	flushTrie()
-	return compiled
+	return compiled, nil
 }
 
 func matcherLabel(m C.DomainMatcher) string {
@@ -721,12 +988,10 @@ func formatNameServers(servers []dns.NameServer) []string {
 	for _, ns := range servers {
 		var s string
 		switch ns.Net {
-		case "":
+		case "", "https":
 			s = ns.Addr
 		case "system":
 			s = "system"
-		case "https":
-			s = ns.Addr
 		default:
 			s = ns.Net + "://" + ns.Addr
 		}
@@ -739,17 +1004,12 @@ func formatNameServers(servers []dns.NameServer) []string {
 }
 
 func installSnapshotLocked(snap *Snapshot) {
+	if !hasPrevMode {
+		prevMode = tunnel.Mode()
+		hasPrevMode = true
+	}
 	activeSnap = snap
 	tunnel.SetMode(snap.cfg.General.Mode)
 	tunnel.UpdateProxies(snap.cfg.Proxies, snap.cfg.Providers)
 	tunnel.UpdateRules(snap.cfg.Rules, snap.cfg.SubRules, snap.cfg.RuleProviders)
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

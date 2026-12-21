@@ -1,15 +1,23 @@
 package rulekit
 
 import (
+	"cmp"
+	"context"
 	"fmt"
+	"maps"
 	"net/netip"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/metacubex/mihomo/component/trie"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
+	RC "github.com/metacubex/mihomo/rules/common"
+	"github.com/metacubex/mihomo/tunnel"
 )
+
+// DefaultMaxSamples is the default number of sample entries recorded per audit finding.
+const DefaultMaxSamples = 20
 
 // AuditOptions controls deterministic rule-set auditing.
 type AuditOptions struct {
@@ -76,6 +84,8 @@ type auditRuleEntry struct {
 	target       string
 	final        string
 	isPass       bool
+	supportsUDP  bool
+	outerIsSrc   bool
 	canDomain    bool
 	canIP        bool
 	providerMeta *providerMeta
@@ -87,18 +97,27 @@ type shadowKey struct {
 }
 
 // Audit checks s for cross-target rule shadowing, DNS-bypass barriers, and non-.mrs providers.
-func (s *Snapshot) Audit(opts AuditOptions) AuditReport {
+func (s *Snapshot) Audit(ctx context.Context, opts AuditOptions) (AuditReport, error) {
+	if err := ctx.Err(); err != nil {
+		return AuditReport{}, err
+	}
+	if opts.MaxSamples < 0 {
+		return AuditReport{}, fmt.Errorf("max-samples must be >= 0 (got %d)", opts.MaxSamples)
+	}
 	engineMu.Lock()
 	defer engineMu.Unlock()
+	if s == nil || s.closed {
+		return AuditReport{}, errSnapshotClosed
+	}
 	installSnapshotLocked(s)
-	return auditLocked(s, opts)
+	return auditLocked(ctx, s, opts)
 }
 
-func auditLocked(snap *Snapshot, opts AuditOptions) AuditReport {
-	if opts.MaxSamples <= 0 {
-		opts.MaxSamples = 20
+func auditLocked(ctx context.Context, snap *Snapshot, opts AuditOptions) (AuditReport, error) {
+	entries, err := buildAuditEntries(snap)
+	if err != nil {
+		return AuditReport{}, err
 	}
-	entries := buildAuditEntries(snap)
 
 	var report AuditReport
 	report.Summary.TotalRules = len(entries)
@@ -114,13 +133,17 @@ func auditLocked(snap *Snapshot, opts AuditOptions) AuditReport {
 		}
 	}
 
-	report.Shadowing = detectShadowing(entries, opts.MaxSamples)
+	shadowing, err := detectShadowing(ctx, entries, opts.MaxSamples)
+	if err != nil {
+		return AuditReport{}, err
+	}
+	report.Shadowing = shadowing
 	report.Summary.ShadowingPairs = len(report.Shadowing)
 	for _, f := range report.Shadowing {
 		report.Summary.ShadowedEntries += f.Count
 	}
 
-	if snap.cfg.DNS != nil && snap.cfg.DNS.CaptureBypassRules {
+	if snap.cfg.General.Mode == tunnel.Rule && snap.cfg.DNS != nil && snap.cfg.DNS.Enable && snap.cfg.DNS.CaptureBypassRules {
 		bypass := auditDNSBypass(snap, entries)
 		report.DNSBypass = &bypass
 		report.Summary.DNSBypassBlocked = len(bypass.BlockedDirectRules)
@@ -129,10 +152,10 @@ func auditLocked(snap *Snapshot, opts AuditOptions) AuditReport {
 	report.NonMRS = auditNonMRS(snap, opts.MaxSamples)
 	report.Summary.NonMRSProviders = len(report.NonMRS)
 
-	return report
+	return report, nil
 }
 
-func buildAuditEntries(snap *Snapshot) []auditRuleEntry {
+func buildAuditEntries(snap *Snapshot) ([]auditRuleEntry, error) {
 	var out []auditRuleEntry
 	meta := &C.Metadata{}
 	for idx, rawRule := range snap.cfg.Rules {
@@ -141,32 +164,43 @@ func buildAuditEntries(snap *Snapshot) []auditRuleEntry {
 			continue
 		}
 		target := rule.Adapter()
-		_, final, isPass := unwrapTarget(snap, target, meta)
+		text := snap.ruleText(idx, rule)
+		_, final, isPass, err := unwrapTarget(snap, target, meta)
+		if err != nil {
+			return nil, fmt.Errorf("rule[%d] %s: %w", idx, text, err)
+		}
+		adapter, ok := snap.cfg.Proxies[target]
+		supportsUDP := !ok || adapter.SupportUDP()
+		outerIsSrc := false
 		var pMeta *providerMeta
 		if rule.RuleType() == C.RuleSet {
 			pMeta = snap.providers[rule.Payload()]
+			_, _, _, params := RC.ParseRulePayload(text, true)
+			outerIsSrc = slices.Contains(params, "src")
 		}
 		canDomain, canIP := ruleCapabilities(rule, pMeta)
 		out = append(out, auditRuleEntry{
 			index:        idx,
 			rule:         rule,
-			text:         formatRule(rule),
+			text:         text,
 			target:       target,
 			final:        final,
 			isPass:       isPass,
+			supportsUDP:  supportsUDP,
+			outerIsSrc:   outerIsSrc,
 			canDomain:    canDomain,
 			canIP:        canIP,
 			providerMeta: pMeta,
 		})
 	}
-	return out
+	return out, nil
 }
 
 func ruleCapabilities(rule C.Rule, pMeta *providerMeta) (canDomain, canIP bool) {
 	switch rule.RuleType() {
 	case C.Domain, C.DomainSuffix, C.DomainKeyword, C.DomainRegex, C.DomainWildcard, C.GEOSITE:
 		return true, false
-	case C.IPCIDR, C.GEOIP, C.IPASN, C.IPSuffix:
+	case C.IPCIDR, C.SrcIPCIDR, C.GEOIP, C.SrcGEOIP, C.IPASN, C.SrcIPASN, C.IPSuffix:
 		return false, true
 	case C.MATCH:
 		return true, true
@@ -194,7 +228,7 @@ func ruleCapabilities(rule C.Rule, pMeta *providerMeta) (canDomain, canIP bool) 
 	return false, false
 }
 
-func detectShadowing(entries []auditRuleEntry, maxSamples int) []ShadowFinding {
+func detectShadowing(ctx context.Context, entries []auditRuleEntry, maxSamples int) ([]ShadowFinding, error) {
 	findings := make(map[shadowKey]*ShadowFinding)
 	helper := C.RuleMatchHelper{}
 
@@ -220,31 +254,55 @@ func detectShadowing(entries []auditRuleEntry, maxSamples int) []ShadowFinding {
 		}
 	}
 
-	for j, later := range entries {
-		if later.rule.RuleType() == C.MATCH || later.isPass {
+	var firstMatch *auditRuleEntry
+	for j := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		later := entries[j]
+		if later.rule.RuleType() == C.MATCH {
+			if !later.isPass && firstMatch != nil && firstMatch.target != later.target {
+				recordShadow(*firstMatch, later, later.text)
+			}
+			if !later.isPass && firstMatch == nil && later.supportsUDP {
+				firstMatch = &entries[j]
+			}
 			continue
 		}
+		if later.isPass {
+			continue
+		}
+
 		earlierList := entries[:j]
 		domainProbes, ipProbes := ruleProbes(later)
-		for _, dp := range domainProbes {
+		if len(domainProbes) == 0 && len(ipProbes) == 0 {
+			if firstMatch != nil && firstMatch.target != later.target {
+				recordShadow(*firstMatch, later, later.text)
+			}
+			continue
+		}
+		for _, probe := range domainProbes {
 			for _, earlier := range earlierList {
-				if earlier.isPass || !earlier.canDomain || earlier.target == later.target {
+				if earlier.isPass || !earlier.canDomain {
 					continue
 				}
-				if earlierMatchesAnyHost(earlier.rule, dp.hosts, helper) {
-					recordShadow(earlier, later, dp.label)
+				if earlierCoversDomain(earlier, probe, helper) {
+					if earlier.target != later.target {
+						recordShadow(earlier, later, probe.label)
+					}
 					break
 				}
 			}
 		}
-		for _, ipProbe := range ipProbes {
-			meta := &C.Metadata{DstIP: ipProbe.addr}
+		for _, probe := range ipProbes {
 			for _, earlier := range earlierList {
-				if earlier.isPass || !earlier.canIP || earlier.target == later.target {
+				if earlier.isPass || !earlier.canIP {
 					continue
 				}
-				if matched, _ := earlier.rule.Match(meta, helper); matched {
-					recordShadow(earlier, later, ipProbe.label)
+				if earlierCoversPrefix(earlier, probe.prefix, probe.isSrc, helper) {
+					if earlier.target != later.target {
+						recordShadow(earlier, later, probe.label)
+					}
 					break
 				}
 			}
@@ -255,60 +313,174 @@ func detectShadowing(entries []auditRuleEntry, maxSamples int) []ShadowFinding {
 	for _, f := range findings {
 		out = append(out, *f)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].EarlierIndex != out[j].EarlierIndex {
-			return out[i].EarlierIndex < out[j].EarlierIndex
-		}
-		return out[i].LaterIndex < out[j].LaterIndex
+	slices.SortFunc(out, func(a, b ShadowFinding) int {
+		return cmp.Or(
+			cmp.Compare(a.EarlierIndex, b.EarlierIndex),
+			cmp.Compare(a.LaterIndex, b.LaterIndex),
+		)
 	})
-	return out
+	return out, nil
 }
 
-func earlierMatchesAnyHost(rule C.Rule, hosts []string, helper C.RuleMatchHelper) bool {
+func singleIPMeta(addr netip.Addr, isSrc bool) *C.Metadata {
+	if isSrc {
+		return &C.Metadata{SrcIP: addr}
+	}
+	return &C.Metadata{DstIP: addr}
+}
+
+func prefixCovers(raw string, target netip.Prefix) bool {
+	p, err := netip.ParsePrefix(raw)
+	if err != nil {
+		return false
+	}
+	p = p.Masked()
+	target = target.Masked()
+	return p.Bits() <= target.Bits() && p.Contains(target.Addr())
+}
+
+func earlierCoversPrefix(earlier auditRuleEntry, prefix netip.Prefix, isSrc bool, helper C.RuleMatchHelper) bool {
+	prefix = prefix.Masked()
+	switch earlier.rule.RuleType() {
+	case C.MATCH:
+		return earlier.supportsUDP
+	case C.IPCIDR:
+		return !isSrc && prefixCovers(earlier.rule.Payload(), prefix)
+	case C.SrcIPCIDR:
+		return isSrc && prefixCovers(earlier.rule.Payload(), prefix)
+	case C.RuleSet:
+		if earlier.providerMeta == nil {
+			return false
+		}
+		switch earlier.providerMeta.behavior {
+		case P.IPCIDR:
+			if earlier.outerIsSrc != isSrc {
+				return false
+			}
+			for _, ep := range earlier.providerMeta.ipCIDREntries {
+				ep = ep.Masked()
+				if ep.Bits() <= prefix.Bits() && ep.Contains(prefix.Addr()) {
+					return true
+				}
+			}
+			return false
+		case P.Classical:
+			for _, ce := range earlier.providerMeta.classicalRules {
+				switch ce.ruleType {
+				case C.IPCIDR:
+					if earlier.outerIsSrc == isSrc && prefixCovers(ce.rule.Payload(), prefix) {
+						return true
+					}
+				case C.SrcIPCIDR:
+					if earlier.outerIsSrc != isSrc && prefixCovers(ce.rule.Payload(), prefix) {
+						return true
+					}
+				}
+			}
+			if prefix.IsSingleIP() {
+				matched, _ := earlier.rule.Match(singleIPMeta(prefix.Addr(), isSrc), helper)
+				return matched
+			}
+			return false
+		default:
+			return false
+		}
+	default:
+		if !prefix.IsSingleIP() {
+			return false
+		}
+		matched, _ := earlier.rule.Match(singleIPMeta(prefix.Addr(), isSrc), helper)
+		return matched
+	}
+}
+
+func earlierCoversDomain(earlier auditRuleEntry, probe domainProbe, helper C.RuleMatchHelper) bool {
+	if earlier.rule.RuleType() == C.MATCH {
+		return earlier.supportsUDP
+	}
+	if probe.exact {
+		matched, _ := earlier.rule.Match(&C.Metadata{Host: probe.hosts[0]}, helper)
+		return matched
+	}
+	switch earlier.rule.RuleType() {
+	case C.DomainSuffix, C.DomainKeyword:
+		return earlierMatchesAllHosts(earlier.rule, probe.hosts, helper)
+	case C.RuleSet:
+		if earlier.providerMeta == nil {
+			return false
+		}
+		switch earlier.providerMeta.behavior {
+		case P.Domain:
+			return earlierMatchesAllHosts(earlier.rule, probe.hosts, helper)
+		case P.Classical:
+			for _, ce := range earlier.providerMeta.classicalRules {
+				if (ce.ruleType == C.DomainSuffix || ce.ruleType == C.DomainKeyword) &&
+					earlierMatchesAllHosts(ce.rule, probe.hosts, helper) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func earlierMatchesAllHosts(rule C.Rule, hosts []string, helper C.RuleMatchHelper) bool {
+	if len(hosts) == 0 {
+		return false
+	}
 	for _, h := range hosts {
-		if matched, _ := rule.Match(&C.Metadata{Host: h}, helper); matched {
-			return true
+		if matched, _ := rule.Match(&C.Metadata{Host: h}, helper); !matched {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 type domainProbe struct {
 	label string
 	hosts []string
+	exact bool
 }
 
 type ipProbe struct {
-	label string
-	addr  netip.Addr
+	label  string
+	prefix netip.Prefix
+	isSrc  bool
 }
 
 func ruleProbes(entry auditRuleEntry) ([]domainProbe, []ipProbe) {
 	if entry.rule.RuleType() == C.RuleSet && entry.providerMeta != nil {
-		var dps []domainProbe
-		var ips []ipProbe
+		var domainProbes []domainProbe
+		var ipProbes []ipProbe
 		meta := entry.providerMeta
 		switch meta.behavior {
 		case P.Domain:
-			dps = make([]domainProbe, 0, len(meta.domainEntries))
+			domainProbes = make([]domainProbe, 0, len(meta.domainEntries))
 			for _, e := range meta.domainEntries {
-				if hosts := domainPatternProbes(e); len(hosts) > 0 {
-					dps = append(dps, domainProbe{label: e, hosts: hosts})
+				if hosts, exact := domainPatternProbes(e); len(hosts) > 0 {
+					domainProbes = append(domainProbes, domainProbe{label: e, hosts: hosts, exact: exact})
 				}
 			}
 		case P.IPCIDR:
-			ips = make([]ipProbe, 0, len(meta.ipCIDREntries))
+			ipProbes = make([]ipProbe, 0, len(meta.ipCIDREntries))
 			for _, p := range meta.ipCIDREntries {
-				ips = append(ips, ipProbe{label: p.String(), addr: p.Addr()})
+				ipProbes = append(ipProbes, ipProbe{label: p.String(), prefix: p, isSrc: entry.outerIsSrc})
 			}
 		case P.Classical:
 			for _, ce := range meta.classicalRules {
-				d, ip := singleRuleProbes(ce.rule, ce.raw)
-				dps = append(dps, d...)
-				ips = append(ips, ip...)
+				d, ips := singleRuleProbes(ce.rule, ce.raw)
+				domainProbes = append(domainProbes, d...)
+				for i := range ips {
+					ips[i].isSrc = ips[i].isSrc != entry.outerIsSrc
+				}
+				ipProbes = append(ipProbes, ips...)
 			}
 		}
-		return dps, ips
+		return domainProbes, ipProbes
 	}
 	return singleRuleProbes(entry.rule, entry.text)
 }
@@ -316,56 +488,59 @@ func ruleProbes(entry auditRuleEntry) ([]domainProbe, []ipProbe) {
 func singleRuleProbes(rule C.Rule, label string) ([]domainProbe, []ipProbe) {
 	switch rule.RuleType() {
 	case C.Domain:
-		return []domainProbe{{label: label, hosts: []string{rule.Payload()}}}, nil
+		return []domainProbe{{label: label, hosts: []string{rule.Payload()}, exact: true}}, nil
 	case C.DomainSuffix:
 		s := rule.Payload()
-		return []domainProbe{{label: label, hosts: []string{s, "rulekit-probe." + s}}}, nil
+		return []domainProbe{{label: label, hosts: []string{s, "rulekit-probe." + s, "a.rulekit-probe." + s}}}, nil
 	case C.DomainWildcard:
-		if hosts := domainPatternProbes(rule.Payload()); len(hosts) > 0 {
-			return []domainProbe{{label: label, hosts: hosts}}, nil
+		if hosts, exact := domainPatternProbes(rule.Payload()); len(hosts) > 0 {
+			return []domainProbe{{label: label, hosts: hosts, exact: exact}}, nil
 		}
 	case C.IPCIDR:
 		if p, err := netip.ParsePrefix(rule.Payload()); err == nil {
-			return nil, []ipProbe{{label: label, addr: p.Addr()}}
+			return nil, []ipProbe{{label: label, prefix: p, isSrc: false}}
+		}
+	case C.SrcIPCIDR:
+		if p, err := netip.ParsePrefix(rule.Payload()); err == nil {
+			return nil, []ipProbe{{label: label, prefix: p, isSrc: true}}
 		}
 	}
 	return nil, nil
 }
 
-func domainPatternProbes(pattern string) []string {
+func domainPatternProbes(pattern string) ([]string, bool) {
 	pattern = normalizeHost(pattern)
 	if pattern == "" {
-		return nil
+		return nil, false
 	}
-	switch {
-	case strings.HasPrefix(pattern, "+."):
-		base := pattern[2:]
-		return []string{base, "rulekit-probe." + base}
-	case strings.HasPrefix(pattern, "."):
-		return []string{"rulekit-probe" + pattern}
-	case strings.Contains(pattern, "*"):
+	if base, ok := strings.CutPrefix(pattern, "+."); ok {
+		return []string{base, "rulekit-probe." + base, "a.rulekit-probe." + base}, false
+	}
+	if strings.HasPrefix(pattern, ".") {
+		return []string{"rulekit-probe" + pattern, "a.rulekit-probe" + pattern}, false
+	}
+	if strings.Contains(pattern, "*") {
 		if _, err := trie.ValidAndSplitDomain(pattern); err != nil {
-			return nil
+			return nil, false
 		}
-		return []string{strings.ReplaceAll(pattern, "*", "rulekit-probe")}
-	default:
-		return []string{pattern}
+		return []string{strings.ReplaceAll(pattern, "*", "rulekit-probe")}, false
 	}
+	return []string{pattern}, true
 }
 
 func auditDNSBypass(snap *Snapshot, entries []auditRuleEntry) DNSBypassAudit {
-	bIdx, bRule, bBeh := findFirstDNSBypassBarrier(snap)
+	barrierIdx, barrierRule, barrierBehavior := findFirstDNSBypassBarrier(snap)
 	res := DNSBypassAudit{
 		Enabled:         true,
-		BarrierIndex:    bIdx,
-		BarrierRule:     bRule,
-		BarrierBehavior: bBeh,
+		BarrierIndex:    barrierIdx,
+		BarrierRule:     barrierRule,
+		BarrierBehavior: barrierBehavior,
 	}
-	if bIdx < 0 {
+	if barrierIdx < 0 {
 		return res
 	}
 	for _, e := range entries {
-		if e.index <= bIdx || e.rule.RuleType() == C.MATCH || e.isPass {
+		if e.index <= barrierIdx || e.rule.RuleType() == C.MATCH || e.isPass {
 			continue
 		}
 		if e.final == "DIRECT" && e.canDomain {
@@ -377,13 +552,16 @@ func auditDNSBypass(snap *Snapshot, entries []auditRuleEntry) DNSBypassAudit {
 
 func auditNonMRS(snap *Snapshot, maxSamples int) []ProviderMRSStatus {
 	var out []ProviderMRSStatus
-	for _, name := range sortedKeys(snap.providers) {
+	for _, name := range slices.Sorted(maps.Keys(snap.providers)) {
 		meta := snap.providers[name]
-		if meta.originalType == "inline" || (meta.behavior != P.Classical && meta.format == P.MrsRule) {
+		if (meta.originalType == "inline" && len(meta.rejectedRules) == 0) || (meta.behavior != P.Classical && meta.format == P.MrsRule) {
 			continue
 		}
+		total := 0
+		if rp := snap.cfg.RuleProviders[name]; rp != nil {
+			total = rp.Count()
+		}
 		if meta.behavior != P.Classical {
-			total := len(meta.domainEntries) + len(meta.ipCIDREntries)
 			out = append(out, ProviderMRSStatus{
 				Name:           name,
 				TotalRules:     total,
@@ -395,27 +573,27 @@ func auditNonMRS(snap *Snapshot, maxSamples int) []ProviderMRSStatus {
 		typeCounts := make(map[string]int)
 		var hasDomain, hasIP, hasUnsupported bool
 		var unsupportedSamples []string
+		addUnsupported := func(raw string) {
+			hasUnsupported = true
+			if len(unsupportedSamples) < maxSamples {
+				unsupportedSamples = append(unsupportedSamples, raw)
+			}
+		}
 		for _, ce := range meta.classicalRules {
 			typeCounts[ce.typeName]++
 			switch ce.ruleType {
 			case C.Domain, C.DomainSuffix:
 				hasDomain = true
-			case C.DomainWildcard:
-				if _, err := trie.ValidAndSplitDomain(ce.payload); err == nil {
-					hasDomain = true
-				} else {
-					hasUnsupported = true
-					if len(unsupportedSamples) < maxSamples {
-						unsupportedSamples = append(unsupportedSamples, ce.raw)
-					}
-				}
 			case C.IPCIDR:
 				hasIP = true
 			default:
-				hasUnsupported = true
-				if len(unsupportedSamples) < maxSamples {
-					unsupportedSamples = append(unsupportedSamples, ce.raw)
-				}
+				addUnsupported(ce.raw)
+			}
+		}
+		if len(meta.rejectedRules) > 0 {
+			typeCounts["INVALID"] += len(meta.rejectedRules)
+			for _, raw := range meta.rejectedRules {
+				addUnsupported(raw)
 			}
 		}
 		class := "empty"
@@ -431,7 +609,7 @@ func auditNonMRS(snap *Snapshot, maxSamples int) []ProviderMRSStatus {
 		}
 		out = append(out, ProviderMRSStatus{
 			Name:               name,
-			TotalRules:         len(meta.classicalRules),
+			TotalRules:         total + len(meta.rejectedRules),
 			Classification:     class,
 			TypeCounts:         typeCounts,
 			UnsupportedSamples: unsupportedSamples,

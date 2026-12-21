@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 )
@@ -17,8 +20,10 @@ import (
 var errQuietFail = errors.New("quiet error")
 
 func main() {
-	rootCmd := newRootCmd()
-	if err := rootCmd.ExecuteContext(context.Background()); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := newRootCmd().ExecuteContext(ctx); err != nil {
 		if !errors.Is(err, errQuietFail) {
 			fmt.Fprintf(os.Stderr, "rulekit: %v\n", err)
 		}
@@ -34,7 +39,6 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE:          helpAndFail,
 	}
-	cmd.SetOut(os.Stdout)
 	cmd.AddCommand(newCheckCmd())
 	return cmd
 }
@@ -58,11 +62,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func formatTypeCounts(m map[string]int) string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(m))
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, m[k]))

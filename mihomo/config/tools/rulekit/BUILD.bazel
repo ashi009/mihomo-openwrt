@@ -11,8 +11,8 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_metacubex_mihomo//adapter/outboundgroup",
-        "@com_github_metacubex_mihomo//common/utils",
-        "@com_github_metacubex_mihomo//component/resource",
+        "@com_github_metacubex_mihomo//common/structure",
+        "@com_github_metacubex_mihomo//component/geodata",
         "@com_github_metacubex_mihomo//component/trie",
         "@com_github_metacubex_mihomo//config",
         "@com_github_metacubex_mihomo//constant",
