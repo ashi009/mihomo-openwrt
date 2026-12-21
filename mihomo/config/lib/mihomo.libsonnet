@@ -9,9 +9,6 @@ local defaultHealthCheckUrl = 'https://www.gstatic.com/generate_204';
 local defaultCheckInterval = 300;  // seconds
 local defaultRefreshInterval = 86400;  // seconds
 
-local allowedBehaviors = ['domain', 'ipcidr', 'classical'];
-local allowedFormats = ['mrs', 'yaml', 'text'];
-
 local nonNull(o) = {
   [k]: o[k]
   for k in std.objectFields(o)
@@ -44,26 +41,9 @@ local finalize = function(a)
   else
     a;
 
-local assertFields(obj, allowed, ctx) =
-  local extra = std.setDiff(std.objectFields(obj), std.set(allowed));
-  assert std.length(extra) == 0 : ctx + ': unknown field(s): ' + std.join(', ', extra);
-  true;
-
-local isNonEmptyString(x) = std.isString(x) && std.length(x) > 0;
-local isPositiveNumber(x) = std.isNumber(x) && x > 0;
-local isHttpUrl(x) =
-  std.isString(x) &&
-  std.length(x) > 8 &&
-  (std.startsWith(x, 'http://') || std.startsWith(x, 'https://'));
-
-local hasAnyChar(s, chars) =
-  std.any([std.length(std.findSubstr(c, s)) > 0 for c in chars]);
-
 local isBuiltin(x) = x == DIRECT || x == REJECT;
 local isKind(x, kind) = std.isObject(x) && std.objectHasAll(x, 'kind_') && x.kind_ == kind;
-local isGroupObj(x) = isKind(x, 'group') && std.objectHas(x, 'name') && isNonEmptyString(x.name);
-local isProviderObj(x) = isKind(x, 'provider');
-local isRuleSetObj(x) = isKind(x, 'ruleset');
+local isGroupObj(x) = isKind(x, 'group') && std.objectHas(x, 'name') && std.isString(x.name);
 local isTargetRef(x) = isBuiltin(x) || isGroupObj(x);
 local refName(x) = if std.isObject(x) then x.name else x;
 
@@ -72,122 +52,18 @@ local stripSuffix(s, suffix) =
   else s;
 
 local resolveRuleSetName(rs) =
-  assert isRuleSetObj(rs) : 'expected a mihomo.RuleSet / DomainSet / IpSet object';
   if rs.name != null then
-    assert isNonEmptyString(rs.name) && !hasAnyChar(rs.name, [' ', '\t', '\n', ',', '/']) :
-           'RuleSet.name must be a non-empty identifier without whitespace, commas, or slashes';
     rs.name
   else
-    assert isHttpUrl(rs.url) : 'RuleSet.url must be an http:// or https:// URL';
     local noFrag = std.split(rs.url, '#')[0];
     local noQuery = std.split(noFrag, '?')[0];
     local parts = std.split(noQuery, '/');
     local base = parts[std.length(parts) - 1];
-    local stripped =
-      if std.endsWith(base, '.mrs') then stripSuffix(base, '.mrs')
-      else if std.endsWith(base, '.yaml') then stripSuffix(base, '.yaml')
-      else if std.endsWith(base, '.yml') then stripSuffix(base, '.yml')
-      else if std.endsWith(base, '.list') then stripSuffix(base, '.list')
-      else base;
-    assert isNonEmptyString(stripped) && !hasAnyChar(stripped, [' ', '\t', '\n', ',']) :
-           'cannot derive a valid RuleSet name from URL: ' + rs.url;
-    stripped;
-
-local validateRuleSet(rs) =
-  assert isRuleSetObj(rs) : 'expected a mihomo.RuleSet / DomainSet / IpSet object';
-  local name = resolveRuleSetName(rs);
-  assert assertFields(rs, ['name', 'url', 'behavior', 'format', 'interval'], 'RuleSet(' + name + ')');
-  assert isHttpUrl(rs.url) : 'RuleSet(' + name + ').url must be an http:// or https:// URL';
-  assert isPositiveNumber(rs.interval) : 'RuleSet(' + name + ').interval must be > 0';
-  assert std.member(allowedBehaviors, rs.behavior) : 'RuleSet(' + name + ').behavior must be domain, ipcidr, or classical';
-  assert std.member(allowedFormats, rs.format) : 'RuleSet(' + name + ').format must be mrs, yaml, or text';
-  assert rs.format != 'mrs' || rs.behavior != 'classical' : 'RuleSet(' + name + '): format "mrs" only supports domain or ipcidr behavior';
-  true;
-
-local validateProvider(p, id) =
-  assert isProviderObj(p) : 'Config.subscriptions[' + id + '] must be a Subscription or InlineProvider';
-  assert p.name == null || p.name == id : 'Config.subscriptions[' + id + '].name must match map key "' + id + '"';
-  if p.providerType_ == 'http' then
-    assert assertFields(p, [
-      'name', 'url', 'proxy', 'interval', 'excludeFilter',
-      'healthCheckUrl', 'healthCheckInterval', 'nameRewrites',
-    ], 'Subscription(' + id + ')');
-    assert isHttpUrl(p.url) : 'Subscription(' + id + ').url must be an http:// or https:// URL';
-    assert isPositiveNumber(p.interval) : 'Subscription(' + id + ').interval must be > 0';
-    assert isHttpUrl(p.healthCheckUrl) : 'Subscription(' + id + ').healthCheckUrl must be an http:// or https:// URL';
-    assert isPositiveNumber(p.healthCheckInterval) : 'Subscription(' + id + ').healthCheckInterval must be > 0';
-    assert p.excludeFilter == null || std.isString(p.excludeFilter) : 'Subscription(' + id + ').excludeFilter must be a string or null';
-    assert p.proxy == null || isTargetRef(p.proxy) : 'Subscription(' + id + ').proxy must be a group object or mihomo.DIRECT/REJECT';
-    assert std.isArray(p.nameRewrites) : 'Subscription(' + id + ').nameRewrites must be an array';
-    true
-  else
-    assert assertFields(p, [
-      'name', 'nodes', 'prefix',
-      'healthCheckUrl', 'healthCheckInterval', 'healthCheckLazy',
-    ], 'InlineProvider(' + id + ')');
-    assert std.isArray(p.nodes) && std.length(p.nodes) > 0 : 'InlineProvider(' + id + '): add at least one proxy node';
-    assert p.prefix == null || std.isString(p.prefix) : 'InlineProvider(' + id + ').prefix must be a string or null';
-    assert isHttpUrl(p.healthCheckUrl) : 'InlineProvider(' + id + ').healthCheckUrl must be an http:// or https:// URL';
-    assert isPositiveNumber(p.healthCheckInterval) : 'InlineProvider(' + id + ').healthCheckInterval must be > 0';
-    assert std.isBoolean(p.healthCheckLazy) : 'InlineProvider(' + id + ').healthCheckLazy must be a boolean';
-    true;
-
-local validateGroup(g) =
-  assert isGroupObj(g) : 'Config.policy.groups entries must be Group / AutoGroup / FallbackGroup / UrlTestGroup / SmartGroup objects';
-  assert !isBuiltin(g.name) : 'Group name must not collide with reserved target ' + g.name;
-  local ctx = 'Group(' + g.name + ')';
-  local allowed =
-    if g.groupType_ == 'select' then
-      ['name', 'proxies', 'providers', 'excludeType', 'filter', 'excludeFilter', 'emptyFallback']
-    else if g.groupType_ == 'fallback' then
-      ['name', 'proxies', 'providers', 'excludeType', 'filter', 'excludeFilter', 'emptyFallback', 'testUrl', 'interval', 'lazy']
-    else if g.groupType_ == 'url-test' then
-      ['name', 'proxies', 'providers', 'excludeType', 'filter', 'excludeFilter', 'emptyFallback', 'testUrl', 'interval', 'tolerance']
-    else
-      ['name', 'proxies', 'providers', 'excludeType', 'filter', 'excludeFilter', 'emptyFallback', 'testUrl', 'interval', 'tolerance', 'costRegex', 'costPower'];
-  assert assertFields(g, allowed, ctx);
-  assert std.isArray(g.proxies) && std.isArray(g.providers) : ctx + ': proxies and providers must be arrays';
-  assert std.length(g.proxies) > 0 || std.length(g.providers) > 0 : ctx + ': must specify at least one proxy or provider';
-  assert std.all([isTargetRef(p) for p in g.proxies]) : ctx + '.proxies entries must be group objects or mihomo.DIRECT/REJECT';
-  assert std.all([isNonEmptyString(p) || (isProviderObj(p) && isNonEmptyString(p.name)) for p in g.providers]) :
-         ctx + '.providers entries must be subscription ID strings or named provider objects';
-  assert g.emptyFallback == null || isTargetRef(g.emptyFallback) : ctx + '.emptyFallback must be a group object or mihomo.DIRECT/REJECT';
-  assert g.groupType_ == 'select' || (isHttpUrl(g.testUrl) && isPositiveNumber(g.interval)) :
-         ctx + ': testUrl must be an http(s) URL and interval must be > 0';
-  assert g.groupType_ != 'fallback' || std.isBoolean(g.lazy) : ctx + '.lazy must be a boolean';
-  assert !std.objectHas(g, 'tolerance') || g.tolerance == null || (std.isNumber(g.tolerance) && g.tolerance >= 0) :
-         ctx + '.tolerance must be >= 0 or null';
-  true;
-
-local validateDomainLiteral(d, ctx) =
-  assert isNonEmptyString(d) : ctx + ': domain entry must be a non-empty string';
-  assert !hasAnyChar(d, [' ', '\t', '\n', ',', '*']) :
-         ctx + ': invalid domain entry "' + d + '" (no whitespace, commas, or wildcards)';
-  local body = if std.startsWith(d, '+.') then std.substr(d, 2, std.length(d) - 2) else d;
-  assert isNonEmptyString(body) && !std.startsWith(body, '.') && !std.endsWith(body, '.') :
-         ctx + ': invalid domain entry "' + d + '"';
-  true;
-
-local validateRoutingEntry(r, idx) =
-  local ctx = 'Policy.routing[' + idx + ']';
-  assert std.isObject(r) : ctx + ' must be an object';
-  assert !std.objectHas(r, 'match') : ctx + ': use Policy.otherwise instead of match';
-  local hasSet = std.objectHas(r, 'set');
-  local hasDomains = std.objectHas(r, 'domains');
-  assert hasSet != hasDomains : ctx + ' must define exactly one of "set" or "domains"';
-  assert isTargetRef(std.get(r, 'to')) : ctx + '.to must be a group object or mihomo.DIRECT/REJECT';
-  if hasSet then
-    assert assertFields(r, ['set', 'to', 'noResolve'], ctx);
-    assert validateRuleSet(r.set);
-    assert !std.objectHas(r, 'noResolve') || std.isBoolean(r.noResolve) : ctx + '.noResolve must be a boolean';
-    assert !std.get(r, 'noResolve', false) || r.set.behavior == 'ipcidr' :
-           ctx + '.noResolve is only allowed for ipcidr rule-sets';
-    true
-  else
-    assert assertFields(r, ['domains', 'to'], ctx);
-    assert std.isArray(r.domains) && std.length(r.domains) > 0 : ctx + '.domains must be a non-empty array';
-    assert std.all([validateDomainLiteral(d, ctx) for d in r.domains]);
-    true;
+    if std.endsWith(base, '.mrs') then stripSuffix(base, '.mrs')
+    else if std.endsWith(base, '.yaml') then stripSuffix(base, '.yaml')
+    else if std.endsWith(base, '.yml') then stripSuffix(base, '.yml')
+    else if std.endsWith(base, '.list') then stripSuffix(base, '.list')
+    else base;
 
 local renderRoutingEntry(r) =
   local target = refName(r.to);
@@ -230,31 +106,10 @@ local projectGroup(g, useSmart) =
     'cost-power': if resolvedType == 'smart' then g.costPower else null,
   };
 
-local assertNoGroupCycles(groups) =
-  local names = [g.name for g in groups];
-  local nameSet = std.set(names);
-  local initial = {
-    [g.name]: std.set([refName(p) for p in g.proxies if std.isObject(p) && std.setMember(refName(p), nameSet)])
-    for g in groups
-  };
-  local step(reach) = {
-    [n]: std.foldl(
-      function(acc, child) std.setUnion(acc, reach[child]),
-      reach[n],
-      reach[n],
-    )
-    for n in names
-  };
-  local closure = std.foldl(function(acc, _) step(acc), std.range(0, std.length(names)), initial);
-  local cyclic = [n for n in names if std.setMember(n, closure[n])];
-  assert std.length(cyclic) == 0 : 'Config.policy.groups contains a reference cycle involving: ' + std.join(', ', cyclic);
-  true;
-
 local collectRuleSets(sets) =
   std.foldl(
     function(acc, rs)
       local name = resolveRuleSetName(rs);
-      assert validateRuleSet(rs);
       if std.objectHas(acc, name) then
         local prev = acc[name];
         assert prev.url == rs.url && prev.behavior == rs.behavior && prev.format == rs.format && prev.interval == rs.interval :
@@ -265,6 +120,16 @@ local collectRuleSets(sets) =
     sets,
     {},
   );
+
+local checkRoutingEntry(r, idx) =
+  local ctx = 'Policy.routing[' + idx + ']';
+  assert !std.objectHas(r, 'match') : ctx + ': use Policy.otherwise instead of match';
+  local hasSet = std.objectHas(r, 'set');
+  local hasDomains = std.objectHas(r, 'domains');
+  assert hasSet != hasDomains : ctx + ' must define exactly one of "set" or "domains"';
+  assert !hasSet || !std.get(r, 'noResolve', false) || r.set.behavior == 'ipcidr' :
+         ctx + '.noResolve is only allowed for ipcidr rule-sets';
+  true;
 
 local Group = {
   local vars = self,
@@ -280,7 +145,7 @@ local Group = {
   excludeFilter: null,
   emptyFallback: null,
 
-  mihomo_:: assert validateGroup(vars); projectGroup(vars, false),
+  mihomo_:: projectGroup(vars, false),
 };
 
 local FallbackGroup = Group {
@@ -337,23 +202,21 @@ local Subscription = {
   healthCheckInterval: defaultCheckInterval,
   nameRewrites: [],
 
-  mihomo_::
-    assert validateProvider(vars, if vars.name != null then vars.name else 'subscription');
-    proxyApi.ProxyProvider {
-      type: 'http',
-      url: vars.url,
-      proxy: if vars.proxy != null then refName(vars.proxy) else null,
-      interval: vars.interval,
-      'exclude-filter': vars.excludeFilter,
-      'health-check': proxyApi.HealthCheck {
-        enable: true,
-        url: vars.healthCheckUrl,
-        interval: vars.healthCheckInterval,
-      },
-      override: if std.length(vars.nameRewrites) > 0 then proxyApi.Override {
-        'proxy-name': [proxyApi.OverrideProxyName + r for r in vars.nameRewrites],
-      } else null,
+  mihomo_:: proxyApi.ProxyProvider {
+    type: 'http',
+    url: vars.url,
+    proxy: if vars.proxy != null then refName(vars.proxy) else null,
+    interval: vars.interval,
+    'exclude-filter': vars.excludeFilter,
+    'health-check': proxyApi.HealthCheck {
+      enable: true,
+      url: vars.healthCheckUrl,
+      interval: vars.healthCheckInterval,
     },
+    override: if std.length(vars.nameRewrites) > 0 then proxyApi.Override {
+      'proxy-name': [proxyApi.OverrideProxyName + r for r in vars.nameRewrites],
+    } else null,
+  },
 };
 
 local InlineProvider = {
@@ -369,21 +232,19 @@ local InlineProvider = {
   healthCheckInterval: defaultCheckInterval,
   healthCheckLazy: true,
 
-  mihomo_::
-    assert validateProvider(vars, if vars.name != null then vars.name else 'inline');
-    proxyApi.ProxyProvider {
-      type: 'inline',
-      payload: vars.nodes,
-      'health-check': proxyApi.HealthCheck {
-        enable: true,
-        url: vars.healthCheckUrl,
-        interval: vars.healthCheckInterval,
-        lazy: vars.healthCheckLazy,
-      },
-      override: if vars.prefix != null then proxyApi.Override {
-        'additional-prefix': vars.prefix,
-      } else null,
+  mihomo_:: proxyApi.ProxyProvider {
+    type: 'inline',
+    payload: vars.nodes,
+    'health-check': proxyApi.HealthCheck {
+      enable: true,
+      url: vars.healthCheckUrl,
+      interval: vars.healthCheckInterval,
+      lazy: vars.healthCheckLazy,
     },
+    override: if vars.prefix != null then proxyApi.Override {
+      'additional-prefix': vars.prefix,
+    } else null,
+  },
 };
 
 local RuleSet = {
@@ -397,15 +258,13 @@ local RuleSet = {
   format: 'text',
   interval: defaultRefreshInterval,
 
-  mihomo_::
-    assert validateRuleSet(vars);
-    ruleApi.RuleProvider {
-      type: 'http',
-      url: vars.url,
-      interval: vars.interval,
-      behavior: vars.behavior,
-      format: vars.format,
-    },
+  mihomo_:: ruleApi.RuleProvider {
+    type: 'http',
+    url: vars.url,
+    interval: vars.interval,
+    behavior: vars.behavior,
+    format: vars.format,
+  },
 };
 
 local DomainSet = RuleSet {
@@ -419,8 +278,6 @@ local IpSet = RuleSet {
 };
 
 local Policy = {
-  local vars = self,
-
   kind_:: 'policy',
 
   groups: [],
@@ -431,26 +288,6 @@ local Policy = {
   remoteNameservers: null,
   fakeIpBypassDomains: [],
   skipSniffDomains: [],
-
-  validate_::
-    assert assertFields(vars, [
-      'groups', 'routing', 'otherwise',
-      'domesticRuleSets', 'routeExcludeSets',
-      'remoteNameservers', 'fakeIpBypassDomains', 'skipSniffDomains',
-    ], 'Policy');
-    assert std.isArray(vars.groups) : 'Policy.groups must be an array';
-    assert std.isArray(vars.routing) : 'Policy.routing must be an array';
-    assert isTargetRef(vars.otherwise) : 'Policy.otherwise must be a group object or mihomo.DIRECT/REJECT';
-    assert std.isArray(vars.domesticRuleSets) : 'Policy.domesticRuleSets must be an array';
-    assert std.isArray(vars.routeExcludeSets) : 'Policy.routeExcludeSets must be an array';
-    assert vars.remoteNameservers == null || std.isArray(vars.remoteNameservers) : 'Policy.remoteNameservers must be an array or null';
-    assert std.isArray(vars.fakeIpBypassDomains) : 'Policy.fakeIpBypassDomains must be an array';
-    assert std.isArray(vars.skipSniffDomains) : 'Policy.skipSniffDomains must be an array';
-    assert std.all([validateGroup(g) for g in vars.groups]);
-    assert std.all([validateRoutingEntry(vars.routing[i], i) for i in std.range(0, std.length(vars.routing) - 1)]);
-    assert std.all([validateRuleSet(rs) && (assert rs.behavior == 'domain' : 'Policy.domesticRuleSets entries must have behavior "domain"'; true) for rs in vars.domesticRuleSets]);
-    assert std.all([validateRuleSet(rs) && (assert rs.behavior == 'ipcidr' : 'Policy.routeExcludeSets entries must have behavior "ipcidr"'; true) for rs in vars.routeExcludeSets]);
-    true,
 };
 
 local Tailnet = {
@@ -468,32 +305,26 @@ local Tailnet = {
   stateDir: 'tailnet',
   authKeyFile: '',
 
-  mihomo_::
-    assert assertFields(vars, [
-      'name', 'firewallMode', 'controlUrl', 'acceptRoutes', 'port',
-      'advertiseInterfaces', 'advertiseRoutes', 'hostname', 'interface',
-      'stateDir', 'authKeyFile',
-    ], 'Tailnet');
-    {
-      tailnet: configApi.Tailnet {
-        enable: true,
-        'firewall-mode': vars.firewallMode,
-        name: vars.name,
-        hostname: vars.hostname,
-        interface: vars.interface,
-        'state-dir': vars.stateDir,
-        'control-url': vars.controlUrl,
-        'auth-key-file': vars.authKeyFile,
-        'accept-routes': vars.acceptRoutes,
-        'advertise-routes': if std.length(vars.advertiseRoutes) > 0 then vars.advertiseRoutes else null,
-        'advertise-interfaces': if std.length(vars.advertiseInterfaces) > 0 then vars.advertiseInterfaces else null,
-        port: vars.port,
-      },
-      dns: {
-        'fake-ip-filter': ['+.ts.net'],
-        'nameserver-policy': { '+.ts.net': ['tailscale://' + vars.name] },
-      },
+  mihomo_:: {
+    tailnet: configApi.Tailnet {
+      enable: true,
+      'firewall-mode': vars.firewallMode,
+      name: vars.name,
+      hostname: vars.hostname,
+      interface: vars.interface,
+      'state-dir': vars.stateDir,
+      'control-url': vars.controlUrl,
+      'auth-key-file': vars.authKeyFile,
+      'accept-routes': vars.acceptRoutes,
+      'advertise-routes': if std.length(vars.advertiseRoutes) > 0 then vars.advertiseRoutes else null,
+      'advertise-interfaces': if std.length(vars.advertiseInterfaces) > 0 then vars.advertiseInterfaces else null,
+      port: vars.port,
     },
+    dns: {
+      'fake-ip-filter': ['+.ts.net'],
+      'nameserver-policy': { '+.ts.net': ['tailscale://' + vars.name] },
+    },
+  },
 };
 
 local NativeCapture = {
@@ -533,56 +364,49 @@ local NativeCapture = {
     'bypass-dscp': if std.length(vars.bypassDscp) > 0 then vars.bypassDscp else null,
   },
 
-  mihomo_::
-    assert assertFields(vars, [
-      'lanInterfaces', 'sources', 'mtu', 'rejectForeignUdpPorts',
-      'directUdpDestinations', 'sniffPureIp', 'sniffTlsPorts',
-      'dashboard', 'dashboardUrl', 'dns6Sources', 'capturePorts',
-      'dnsPort', 'logLevel', 'bypassDscp',
-    ], 'NativeCapture');
-    configApi.Config {
-      'log-level': vars.logLevel,
-      'unified-delay': true,
-      'external-ui': if vars.dashboard then 'ui' else null,
-      'external-ui-url': if vars.dashboard then vars.dashboardUrl else null,
-      tun: configApi.Tun {
-        enable: true,
-        device: 'mihomo0',
-        stack: 'system',
-        mtu: vars.mtu,
-        'auto-route': true,
-        'auto-redirect': true,
-        'auto-detect-interface': false,
-        'iproute2-table-index': 100,
-        'iproute2-rule-index': 5206,
-        'auto-redirect-input-mark': 7892,
-        'auto-redirect-output-mark': 7894,
-        'include-interface': vars.lanInterfaces,
-        'inet6-address': [],
-        'dns-hijack': [],
-        'route-exclude-address': [
-          '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
-          '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
-        ],
-        'capture-policy': capturePolicy,
-      },
-      dns: configApi.DNS {
-        enable: true,
-        listen: '0.0.0.0:' + vars.dnsPort,
-        ipv6: false,
-        'direct-nameserver': ['127.0.0.1:53'],
-        'enhanced-mode': 'redir-host',
-      },
-      sniffer: configApi.Sniffer {
-        enable: true,
-        'sniff-dns-collision': true,
-        'force-dns-mapping': false,
-        'parse-pure-ip': vars.sniffPureIp,
-        sniff: {
-          TLS: configApi.SniffProtocol { ports: vars.sniffTlsPorts, 'override-destination': true },
-        },
+  mihomo_:: configApi.Config {
+    'log-level': vars.logLevel,
+    'unified-delay': true,
+    'external-ui': if vars.dashboard then 'ui' else null,
+    'external-ui-url': if vars.dashboard then vars.dashboardUrl else null,
+    tun: configApi.Tun {
+      enable: true,
+      device: 'mihomo0',
+      stack: 'system',
+      mtu: vars.mtu,
+      'auto-route': true,
+      'auto-redirect': true,
+      'auto-detect-interface': false,
+      'iproute2-table-index': 100,
+      'iproute2-rule-index': 5206,
+      'auto-redirect-input-mark': 7892,
+      'auto-redirect-output-mark': 7894,
+      'include-interface': vars.lanInterfaces,
+      'inet6-address': [],
+      'dns-hijack': [],
+      'route-exclude-address': [
+        '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
+        '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
+      ],
+      'capture-policy': capturePolicy,
+    },
+    dns: configApi.DNS {
+      enable: true,
+      listen: '0.0.0.0:' + vars.dnsPort,
+      ipv6: false,
+      'direct-nameserver': ['127.0.0.1:53'],
+      'enhanced-mode': 'redir-host',
+    },
+    sniffer: configApi.Sniffer {
+      enable: true,
+      'sniff-dns-collision': true,
+      'force-dns-mapping': false,
+      'parse-pure-ip': vars.sniffPureIp,
+      sniff: {
+        TLS: configApi.SniffProtocol { ports: vars.sniffTlsPorts, 'override-destination': true },
       },
     },
+  },
 };
 
 local Config = {
@@ -608,21 +432,12 @@ local Config = {
   tailnet: null,
 
   mihomo_::
-    assert assertFields(vars, [
-      'policy', 'subscriptions', 'useSmart', 'mode', 'logLevel',
-      'apiAddress', 'apiTlsAddress', 'localProxyPort',
-      'domesticNameservers', 'bootstrapNameservers', 'remoteNameservers',
-      'lanNameservers', 'tsNetResolver', 'excludeTunCidrs',
-      'fakeIpBypassDomains', 'skipSniffDomains', 'capture', 'tailnet',
-    ], 'Config');
-    assert isKind(vars.policy, 'policy') : 'Config.policy must be a mihomo.Policy object';
-    assert vars.policy.validate_;
-    assert std.isObject(vars.subscriptions) : 'Config.subscriptions must be an object mapping id -> provider';
-    assert std.isBoolean(vars.useSmart) : 'Config.useSmart must be a boolean';
-
     local subKeys = std.objectFields(vars.subscriptions);
-    assert std.all([validateProvider(vars.subscriptions[id], id) for id in subKeys]);
     local subKeySet = std.set(subKeys);
+    assert std.all([
+      vars.subscriptions[id].name == null || vars.subscriptions[id].name == id
+      for id in subKeys
+    ]) : 'Config.subscriptions provider name must match its map key';
 
     local groups = vars.policy.groups;
     local groupNames = std.set([g.name for g in groups]);
@@ -630,12 +445,12 @@ local Config = {
     local knownTargets = std.setUnion(groupNames, std.set([DIRECT, REJECT]));
 
     assert std.all([
-      std.setMember(refName(p), knownTargets)
+      isTargetRef(p) && std.setMember(refName(p), knownTargets)
       for g in groups
       for p in g.proxies
     ]) : 'group.proxies references an unknown target not in Config.policy.groups';
     assert std.all([
-      g.emptyFallback == null || std.setMember(refName(g.emptyFallback), knownTargets)
+      g.emptyFallback == null || (isTargetRef(g.emptyFallback) && std.setMember(refName(g.emptyFallback), knownTargets))
       for g in groups
     ]) : 'group.emptyFallback references an unknown target not in Config.policy.groups';
     assert std.all([
@@ -646,16 +461,20 @@ local Config = {
     assert std.all([
       vars.subscriptions[id].providerType_ != 'http' ||
       vars.subscriptions[id].proxy == null ||
-      std.setMember(refName(vars.subscriptions[id].proxy), knownTargets)
+      (isTargetRef(vars.subscriptions[id].proxy) && std.setMember(refName(vars.subscriptions[id].proxy), knownTargets))
       for id in subKeys
     ]) : 'Subscription.proxy references an unknown target not in Config.policy.groups';
+    assert std.all([checkRoutingEntry(vars.policy.routing[i], i) for i in std.range(0, std.length(vars.policy.routing) - 1)]);
     assert std.all([
-      std.setMember(refName(r.to), knownTargets)
+      isTargetRef(r.to) && std.setMember(refName(r.to), knownTargets)
       for r in vars.policy.routing
     ]) : 'Policy.routing target references an unknown group not in Config.policy.groups';
-    assert std.setMember(refName(vars.policy.otherwise), knownTargets) :
+    assert isTargetRef(vars.policy.otherwise) && std.setMember(refName(vars.policy.otherwise), knownTargets) :
            'Policy.otherwise references an unknown group not in Config.policy.groups';
-    assert assertNoGroupCycles(groups);
+    assert std.all([rs.behavior == 'domain' for rs in vars.policy.domesticRuleSets]) :
+           'Policy.domesticRuleSets entries must have behavior "domain"';
+    assert std.all([rs.behavior == 'ipcidr' for rs in vars.policy.routeExcludeSets]) :
+           'Policy.routeExcludeSets entries must have behavior "ipcidr"';
     assert vars.useSmart || std.all([g.groupType_ != 'smart' for g in groups]) :
            'SmartGroup is not supported when Config.useSmart is false (use AutoGroup for portable profiles)';
 

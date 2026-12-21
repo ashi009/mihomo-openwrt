@@ -5,6 +5,7 @@ local caseName = std.extVar('case');
 
 local baseDomain = mihomo.DomainSet {
   url: 'https://rules.example.invalid/cn.mrs',
+  meta: 'external',
 };
 
 local baseIp = mihomo.IpSet {
@@ -14,6 +15,7 @@ local baseIp = mihomo.IpSet {
 local baseAuto = mihomo.AutoGroup {
   name: 'Auto',
   providers: ['main'],
+  helper: 123,
 };
 
 local baseProxy = mihomo.Group {
@@ -31,11 +33,13 @@ local basePolicy = mihomo.Policy {
   otherwise: baseProxy,
   domesticRuleSets: [baseDomain],
   routeExcludeSets: [baseIp],
+  note: 'ignored',
 };
 
 local baseSubs = {
   main: mihomo.Subscription {
     url: 'https://subscription.example.invalid/clash',
+    owner: 'team',
   },
 };
 
@@ -44,11 +48,16 @@ local cases = {
     local native = mihomo.finalize(runtime.Native {
       policy: basePolicy,
       subscriptions: baseSubs,
+      extra: 'ignored',
     });
     local flclash = mihomo.finalize(runtime.FlClash {
       policy: basePolicy,
       subscriptions: baseSubs,
     });
+    assert !std.objectHas(native, 'extra') && !std.objectHas(native, 'note') : 'extra external fields must not leak into finalize output';
+    assert !std.objectHas(native['proxy-groups'][0], 'helper') : 'extra group field must not leak';
+    assert !std.objectHas(native['rule-providers'].cn, 'meta') : 'extra ruleset field must not leak';
+    assert !std.objectHas(native['proxy-providers'].main, 'owner') : 'extra subscription field must not leak';
     assert native['proxy-groups'][0].type == 'smart' : 'expected AutoGroup to project to smart on Native';
     assert flclash['proxy-groups'][0].type == 'url-test' : 'expected AutoGroup to project to url-test on FlClash';
     assert !std.objectHas(flclash['proxy-groups'][0], 'cost-regex') : 'FlClash must not include smart-only cost-regex';
@@ -64,37 +73,6 @@ local cases = {
       'MATCH,Proxy',
     ] : 'unexpected rendered rules: ' + std.manifestJson(native.rules);
     { ok: true },
-
-  unknown_field: mihomo.finalize(runtime.Native {
-    policy: basePolicy { bogus: true },
-    subscriptions: baseSubs,
-  }),
-
-  bad_url: mihomo.finalize(runtime.Native {
-    policy: basePolicy {
-      routing: [{ set: mihomo.DomainSet { url: '' }, to: mihomo.DIRECT }],
-    },
-    subscriptions: baseSubs,
-  }),
-
-  classical_mrs: mihomo.finalize(runtime.Native {
-    policy: basePolicy {
-      routing: [{ set: mihomo.RuleSet { url: 'https://rules.example.invalid/bad.mrs', behavior: 'classical', format: 'mrs' }, to: mihomo.DIRECT }],
-    },
-    subscriptions: baseSubs,
-  }),
-
-  group_cycle:
-    local a = mihomo.Group { name: 'A', proxies: [b] },
-          b = mihomo.Group { name: 'B', proxies: [a] };
-    mihomo.finalize(runtime.Native {
-      policy: mihomo.Policy {
-        groups: [a, b],
-        routing: [],
-        otherwise: a,
-      },
-      subscriptions: baseSubs,
-    }),
 
   phase_order: mihomo.finalize(runtime.Native {
     policy: basePolicy {

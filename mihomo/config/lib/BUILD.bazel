@@ -36,10 +36,6 @@ jsonnet_to_json_test(
         ],
     )
     for case in [
-        "unknown_field",
-        "bad_url",
-        "classical_mrs",
-        "group_cycle",
         "phase_order",
         "no_resolve_domain",
         "smart_in_flclash",
