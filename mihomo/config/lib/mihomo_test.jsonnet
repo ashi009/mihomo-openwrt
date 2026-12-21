@@ -24,7 +24,6 @@ local baseProxy = mihomo.Group {
 };
 
 local basePolicy = mihomo.Policy {
-  groups: [baseAuto, baseProxy],
   routing: [
     { domains: ['+.ts.net', 'api.example.com'], to: mihomo.DIRECT },
     { set: baseDomain, to: mihomo.DIRECT },
@@ -54,13 +53,16 @@ local cases = {
       policy: basePolicy,
       subscriptions: baseSubs,
     });
+    local nativeAuto = [g for g in native['proxy-groups'] if g.name == 'Auto'][0];
+    local flclashAuto = [g for g in flclash['proxy-groups'] if g.name == 'Auto'][0];
+    assert std.set([g.name for g in native['proxy-groups']]) == std.set(['Auto', 'Proxy']) : 'expected auto-collected proxy-groups';
     assert !std.objectHas(native, 'extra') && !std.objectHas(native, 'note') : 'extra external fields must not leak into finalize output';
-    assert !std.objectHas(native['proxy-groups'][0], 'helper') : 'extra group field must not leak';
+    assert !std.objectHas(nativeAuto, 'helper') : 'extra group field must not leak';
     assert !std.objectHas(native['rule-providers'].cn, 'meta') : 'extra ruleset field must not leak';
     assert !std.objectHas(native['proxy-providers'].main, 'owner') : 'extra subscription field must not leak';
-    assert native['proxy-groups'][0].type == 'smart' : 'expected AutoGroup to project to smart on Native';
-    assert flclash['proxy-groups'][0].type == 'url-test' : 'expected AutoGroup to project to url-test on FlClash';
-    assert !std.objectHas(flclash['proxy-groups'][0], 'cost-regex') : 'FlClash must not include smart-only cost-regex';
+    assert nativeAuto.type == 'smart' : 'expected AutoGroup to project to smart on Native';
+    assert flclashAuto.type == 'url-test' : 'expected AutoGroup to project to url-test on FlClash';
+    assert !std.objectHas(flclashAuto, 'cost-regex') : 'FlClash must not include smart-only cost-regex';
     assert !std.objectHas(flclash, 'tailnet') : 'FlClash must not include tailnet';
     assert !std.objectHas(flclash.tun, 'capture-policy') : 'FlClash must not include capture-policy';
     assert std.set(std.objectFields(native['rule-providers'])) == std.set(['cn', 'cn-ip']) : 'expected auto-collected rule-providers';
@@ -95,9 +97,19 @@ local cases = {
     local s = mihomo.SmartGroup { name: 'Smart', providers: ['main'] };
     mihomo.finalize(runtime.FlClash {
       policy: mihomo.Policy {
-        groups: [s],
         routing: [],
         otherwise: s,
+      },
+      subscriptions: baseSubs,
+    }),
+
+  group_collision:
+    local g1 = mihomo.Group { name: 'Dup', proxies: [mihomo.DIRECT] };
+    local g2 = mihomo.Group { name: 'Dup', proxies: [mihomo.REJECT] };
+    mihomo.finalize(runtime.Native {
+      policy: mihomo.Policy {
+        routing: [{ set: baseDomain, to: g1 }],
+        otherwise: g2,
       },
       subscriptions: baseSubs,
     }),

@@ -85,12 +85,11 @@ local projectGroup(g, useSmart) =
   local resolvedType =
     if g.groupType_ == 'auto' then (if useSmart then 'smart' else 'url-test')
     else g.groupType_;
-  local providerNames = [if std.isString(p) then p else p.name for p in g.providers];
   proxyApi.ProxyGroup {
     name: g.name,
     type: resolvedType,
     proxies: if std.length(g.proxies) > 0 then [refName(p) for p in g.proxies] else null,
-    use: if std.length(providerNames) > 0 then providerNames else null,
+    use: if std.length(g.providers) > 0 then g.providers else null,
     'exclude-type': g.excludeType,
     filter: g.filter,
     'exclude-filter': g.excludeFilter,
@@ -105,6 +104,31 @@ local projectGroup(g, useSmart) =
     'cost-regex': if resolvedType == 'smart' then g.costRegex else null,
     'cost-power': if resolvedType == 'smart' then g.costPower else null,
   };
+
+local collectGroups(roots, useSmart, subKeySet) =
+  local visit(acc, target) =
+    assert isTargetRef(target) : 'group target must be a Group object or mihomo.DIRECT/REJECT';
+    if !isGroupObj(target) then acc
+    else
+      assert useSmart || target.groupType_ != 'smart' :
+             'SmartGroup is not supported when Config.useSmart is false (use AutoGroup for portable profiles)';
+      assert std.all([std.setMember(p, subKeySet) for p in target.providers]) :
+             'Group(' + target.name + ').providers references an unknown provider not in Config.subscriptions';
+      assert target.emptyFallback == null || isTargetRef(target.emptyFallback) :
+             'Group(' + target.name + ').emptyFallback must be a Group object or mihomo.DIRECT/REJECT';
+      local proj = projectGroup(target, useSmart);
+      if std.objectHas(acc.seen, target.name) then
+        assert acc.seen[target.name] == proj :
+               'Group name collision for "' + target.name + '": distinct definitions share the same name';
+        acc
+      else
+        local nextAcc = {
+          seen: acc.seen { [target.name]: proj },
+          list: acc.list + [proj],
+        };
+        local children = target.proxies + (if target.emptyFallback != null then [target.emptyFallback] else []);
+        std.foldl(visit, children, nextAcc);
+  std.foldl(visit, roots, { seen: {}, list: [] }).list;
 
 local collectRuleSets(sets) =
   std.foldl(
@@ -193,7 +217,6 @@ local Subscription = {
   kind_:: 'provider',
   providerType_:: 'http',
 
-  name: null,
   url: error "'url' is required",
   proxy: null,
   interval: defaultRefreshInterval,
@@ -225,7 +248,6 @@ local InlineProvider = {
   kind_:: 'provider',
   providerType_:: 'inline',
 
-  name: null,
   nodes: [],
   prefix: null,
   healthCheckUrl: defaultHealthCheckUrl,
@@ -280,7 +302,6 @@ local IpSet = RuleSet {
 local Policy = {
   kind_:: 'policy',
 
-  groups: [],
   routing: [],
   otherwise: error "'otherwise' is required",
   domesticRuleSets: [],
@@ -434,53 +455,25 @@ local Config = {
   mihomo_::
     local subKeys = std.objectFields(vars.subscriptions);
     local subKeySet = std.set(subKeys);
-    assert std.all([
-      vars.subscriptions[id].name == null || vars.subscriptions[id].name == id
-      for id in subKeys
-    ]) : 'Config.subscriptions provider name must match its map key';
-
-    local groups = vars.policy.groups;
-    local groupNames = std.set([g.name for g in groups]);
-    assert std.length(groupNames) == std.length(groups) : 'Config.policy.groups contains duplicate names';
-    local knownTargets = std.setUnion(groupNames, std.set([DIRECT, REJECT]));
-
-    assert std.all([
-      isTargetRef(p) && std.setMember(refName(p), knownTargets)
-      for g in groups
-      for p in g.proxies
-    ]) : 'group.proxies references an unknown target not in Config.policy.groups';
-    assert std.all([
-      g.emptyFallback == null || (isTargetRef(g.emptyFallback) && std.setMember(refName(g.emptyFallback), knownTargets))
-      for g in groups
-    ]) : 'group.emptyFallback references an unknown target not in Config.policy.groups';
-    assert std.all([
-      std.setMember(if std.isString(p) then p else p.name, subKeySet)
-      for g in groups
-      for p in g.providers
-    ]) : 'group.providers references an unknown provider not in Config.subscriptions';
-    assert std.all([
-      vars.subscriptions[id].providerType_ != 'http' ||
-      vars.subscriptions[id].proxy == null ||
-      (isTargetRef(vars.subscriptions[id].proxy) && std.setMember(refName(vars.subscriptions[id].proxy), knownTargets))
-      for id in subKeys
-    ]) : 'Subscription.proxy references an unknown target not in Config.policy.groups';
     assert std.all([checkRoutingEntry(vars.policy.routing[i], i) for i in std.range(0, std.length(vars.policy.routing) - 1)]);
-    assert std.all([
-      isTargetRef(r.to) && std.setMember(refName(r.to), knownTargets)
-      for r in vars.policy.routing
-    ]) : 'Policy.routing target references an unknown group not in Config.policy.groups';
-    assert isTargetRef(vars.policy.otherwise) && std.setMember(refName(vars.policy.otherwise), knownTargets) :
-           'Policy.otherwise references an unknown group not in Config.policy.groups';
     assert std.all([rs.behavior == 'domain' for rs in vars.policy.domesticRuleSets]) :
            'Policy.domesticRuleSets entries must have behavior "domain"';
     assert std.all([rs.behavior == 'ipcidr' for rs in vars.policy.routeExcludeSets]) :
            'Policy.routeExcludeSets entries must have behavior "ipcidr"';
-    assert vars.useSmart || std.all([g.groupType_ != 'smart' for g in groups]) :
-           'SmartGroup is not supported when Config.useSmart is false (use AutoGroup for portable profiles)';
 
     local phases = [routingPhase(r) for r in vars.policy.routing];
     assert vars.capture == null || phases == std.sort(phases) :
            'Native capture requires two-phase routing: all domain rules/sets must precede ipcidr/classical rules';
+
+    local groupRoots =
+      [vars.policy.otherwise] +
+      [r.to for r in vars.policy.routing] +
+      [
+        vars.subscriptions[id].proxy
+        for id in subKeys
+        if vars.subscriptions[id].providerType_ == 'http' && vars.subscriptions[id].proxy != null
+      ];
+    local collectedGroups = collectGroups(groupRoots, vars.useSmart, subKeySet);
 
     local collectedSets = collectRuleSets(
       [r.set for r in vars.policy.routing if std.objectHas(r, 'set')] +
@@ -569,7 +562,7 @@ local Config = {
       tun: mergedTun,
       sniffer: configApi.Sniffer + mergedSniffer,
       'proxy-providers': if std.length(subKeys) > 0 then vars.subscriptions else null,
-      'proxy-groups': if std.length(groups) > 0 then [projectGroup(g, vars.useSmart) for g in groups] else null,
+      'proxy-groups': if std.length(collectedGroups) > 0 then collectedGroups else null,
       'rule-providers': if std.length(collectedSets) > 0 then collectedSets else null,
       rules: renderedRules,
     },

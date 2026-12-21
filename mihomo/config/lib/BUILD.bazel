@@ -40,6 +40,7 @@ jsonnet_to_json_test(
         "no_resolve_domain",
         "smart_in_flclash",
         "ruleset_collision",
+        "group_collision",
         "match_in_routing",
     ]
 ]

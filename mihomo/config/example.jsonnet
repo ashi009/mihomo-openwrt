@@ -49,7 +49,6 @@ local cnIp = mihomo.IpSet {
 };
 
 local examplePolicy = mihomo.Policy {
-  groups: [auto, proxy],
   routing: [
     { domains: ['+.ts.net'], to: mihomo.DIRECT },
     { set: privateDomain, to: mihomo.DIRECT },
