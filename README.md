@@ -42,8 +42,8 @@ Package installation registers and enables the `procd` service without bundling 
 Configuration uses three Jsonnet layers so fields never drift from upstream Go structs and public skeletons stay separate from private subscriptions:
 
 1. **Generated Schema API ([`mihomo/config/lib/api/`](mihomo/config/lib/api/))**: Generated from Go ASTs (`mihomo`, `sing-tun`, `tailnet`) and verified by `*_schema_test`.
-2. **Declarative Prototypes ([`mihomo/config/lib/mihomo.libsonnet`](mihomo/config/lib/mihomo.libsonnet))**: Typed builders (`Config`, `NativeCapture`, `Tailnet`, `SmartGroup`, `DomainSet`, `IpSet`, `FileDomainSet`, `Subscription`, etc.).
-3. **Opinionated Profiles ([`mihomo/config/template/profile.libsonnet`](mihomo/config/template/profile.libsonnet))**: `Profile`, `FlClash`, and `Native` skeletons.
+2. **Declarative Prototypes ([`mihomo/config/lib/mihomo.libsonnet`](mihomo/config/lib/mihomo.libsonnet))**: Typed builders (`Config`, `Policy`, `Group`, `AutoGroup`, `Subscription`, `InlineProvider`, `RuleSet`, `DomainSet`, `IpSet`, `NativeCapture`, `Tailnet`) with compile-time static checks.
+3. **Runtime Skeletons ([`mihomo/config/template/runtime.libsonnet`](mihomo/config/template/runtime.libsonnet))**: Pure `FlClash` and `Native` target runtime skeletons.
 
 See [`mihomo/config/example.jsonnet`](mihomo/config/example.jsonnet) (`bazel build //mihomo/config:example`) for a minimal multi-target setup.
 

@@ -42,65 +42,155 @@ local finalize = function(a)
     a;
 
 local isBuiltin(x) = x == DIRECT || x == REJECT;
-local isNamedRef(x) = std.isObject(x) && std.objectHas(x, 'name') && std.isString(x.name);
-local isTargetRef(x) = isBuiltin(x) || isNamedRef(x);
+local isKind(x, kind) = std.isObject(x) && std.objectHasAll(x, 'kind_') && x.kind_ == kind;
+local isGroupObj(x) = isKind(x, 'group') && std.objectHas(x, 'name') && std.isString(x.name);
+local isTargetRef(x) = isBuiltin(x) || isGroupObj(x);
 local refName(x) = if std.isObject(x) then x.name else x;
+
+local stripSuffix(s, suffix) =
+  if std.endsWith(s, suffix) then std.substr(s, 0, std.length(s) - std.length(suffix))
+  else s;
+
+local resolveRuleSetName(rs) =
+  if rs.name != null then
+    rs.name
+  else
+    local noFrag = std.split(rs.url, '#')[0];
+    local noQuery = std.split(noFrag, '?')[0];
+    local parts = std.split(noQuery, '/');
+    local base = parts[std.length(parts) - 1];
+    if std.endsWith(base, '.mrs') then stripSuffix(base, '.mrs')
+    else if std.endsWith(base, '.yaml') then stripSuffix(base, '.yaml')
+    else if std.endsWith(base, '.yml') then stripSuffix(base, '.yml')
+    else if std.endsWith(base, '.list') then stripSuffix(base, '.list')
+    else base;
+
+local renderRoutingEntry(r) =
+  local target = refName(r.to);
+  if std.objectHas(r, 'set') then
+    ['RULE-SET,%s,%s' % [resolveRuleSetName(r.set), target] + (if std.get(r, 'noResolve', false) then ',no-resolve' else '')]
+  else
+    [
+      if std.startsWith(d, '+.') then 'DOMAIN-SUFFIX,%s,%s' % [std.substr(d, 2, std.length(d) - 2), target]
+      else 'DOMAIN,%s,%s' % [d, target]
+      for d in r.domains
+    ];
+
+local routingPhase(r) =
+  if std.objectHas(r, 'domains') || r.set.behavior == 'domain' then 0
+  else if r.set.behavior == 'ipcidr' then 1
+  else 2;
+
+local projectGroup(g, useSmart) =
+  local resolvedType =
+    if g.groupType_ == 'auto' then (if useSmart then 'smart' else 'url-test')
+    else g.groupType_;
+  proxyApi.ProxyGroup {
+    name: g.name,
+    type: resolvedType,
+    proxies: if std.length(g.proxies) > 0 then [refName(p) for p in g.proxies] else null,
+    use: if std.length(g.providers) > 0 then g.providers else null,
+    'exclude-type': g.excludeType,
+    filter: g.filter,
+    'exclude-filter': g.excludeFilter,
+    'empty-fallback': if g.emptyFallback != null then refName(g.emptyFallback) else null,
+    url: if resolvedType != 'select' then g.testUrl else null,
+    interval: if resolvedType != 'select' then g.interval else null,
+    lazy: if resolvedType == 'fallback' then g.lazy else null,
+    tolerance:
+      if resolvedType == 'url-test' then (if g.tolerance != null then g.tolerance else 50)
+      else if resolvedType == 'smart' then g.tolerance
+      else null,
+    'cost-regex': if resolvedType == 'smart' then g.costRegex else null,
+    'cost-power': if resolvedType == 'smart' then g.costPower else null,
+  };
+
+local collectGroups(roots, useSmart, subKeySet) =
+  local visit(acc, target) =
+    assert isTargetRef(target) : 'group target must be a Group object or mihomo.DIRECT/REJECT';
+    if !isGroupObj(target) then acc
+    else
+      assert useSmart || target.groupType_ != 'smart' :
+             'SmartGroup is not supported when Config.useSmart is false (use AutoGroup for portable profiles)';
+      assert std.all([std.setMember(p, subKeySet) for p in target.providers]) :
+             'Group(' + target.name + ').providers references an unknown provider not in Config.subscriptions';
+      assert target.emptyFallback == null || isTargetRef(target.emptyFallback) :
+             'Group(' + target.name + ').emptyFallback must be a Group object or mihomo.DIRECT/REJECT';
+      local proj = projectGroup(target, useSmart);
+      if std.objectHas(acc.seen, target.name) then
+        assert acc.seen[target.name] == proj :
+               'Group name collision for "' + target.name + '": distinct definitions share the same name';
+        acc
+      else
+        local nextAcc = {
+          seen: acc.seen { [target.name]: proj },
+          list: acc.list + [proj],
+        };
+        local children = target.proxies + (if target.emptyFallback != null then [target.emptyFallback] else []);
+        std.foldl(visit, children, nextAcc);
+  std.foldl(visit, roots, { seen: {}, list: [] }).list;
+
+local collectRuleSets(sets) =
+  std.foldl(
+    function(acc, rs)
+      local name = resolveRuleSetName(rs);
+      if std.objectHas(acc, name) then
+        local prev = acc[name];
+        assert prev.url == rs.url && prev.behavior == rs.behavior && prev.format == rs.format && prev.interval == rs.interval :
+               'RuleSet name collision for "' + name + '": distinct definitions map to the same name';
+        acc
+      else
+        acc { [name]: rs },
+    sets,
+    {},
+  );
+
+local checkRoutingEntry(r, idx) =
+  local ctx = 'Policy.routing[' + idx + ']';
+  assert !std.objectHas(r, 'match') : ctx + ': use Policy.otherwise instead of match';
+  local hasSet = std.objectHas(r, 'set');
+  local hasDomains = std.objectHas(r, 'domains');
+  assert hasSet != hasDomains : ctx + ' must define exactly one of "set" or "domains"';
+  assert !hasSet || !std.get(r, 'noResolve', false) || r.set.behavior == 'ipcidr' :
+         ctx + '.noResolve is only allowed for ipcidr rule-sets';
+  true;
 
 local Group = {
   local vars = self,
+
+  kind_:: 'group',
+  groupType_:: 'select',
 
   name: error "'name' is required",
   proxies: [],
   providers: [],
   excludeType: null,
   filter: null,
+  excludeFilter: null,
+  emptyFallback: null,
 
-  assert std.all([isTargetRef(p) for p in vars.proxies]) : 'Group.proxies entries must be group/proxy objects or mihomo.DIRECT/REJECT',
-  assert std.all([isNamedRef(p) for p in vars.providers]) : 'Group.providers entries must be provider objects',
-
-  mihomo_:: proxyApi.ProxyGroup {
-    name: vars.name,
-    type: 'select',
-    proxies: if std.length(vars.proxies) > 0 then [refName(p) for p in vars.proxies] else null,
-    use: if std.length(vars.providers) > 0 then [p.name for p in vars.providers] else null,
-    'exclude-type': vars.excludeType,
-    filter: vars.filter,
-  },
+  mihomo_:: projectGroup(vars, false),
 };
 
 local FallbackGroup = Group {
-  local vars = self,
+  groupType_:: 'fallback',
 
   testUrl: defaultHealthCheckUrl,
   interval: defaultCheckInterval,
   lazy: false,
-
-  mihomo_:: super.mihomo_ {
-    type: 'fallback',
-    url: vars.testUrl,
-    interval: vars.interval,
-    lazy: vars.lazy,
-  },
 };
 
 local UrlTestGroup = Group {
-  local vars = self,
+  groupType_:: 'url-test',
 
   excludeType: 'direct',
   tolerance: 50,
   testUrl: defaultHealthCheckUrl,
   interval: defaultCheckInterval,
-
-  mihomo_:: super.mihomo_ {
-    type: 'url-test',
-    tolerance: vars.tolerance,
-    url: vars.testUrl,
-    interval: vars.interval,
-  },
 };
 
 local SmartGroup = Group {
-  local vars = self,
+  groupType_:: 'smart',
 
   excludeType: 'direct',
   tolerance: null,
@@ -108,35 +198,32 @@ local SmartGroup = Group {
   costPower: null,
   testUrl: defaultHealthCheckUrl,
   interval: defaultCheckInterval,
+};
 
-  mihomo_:: super.mihomo_ {
-    type: 'smart',
-    tolerance: vars.tolerance,
-    'cost-regex': vars.costRegex,
-    'cost-power': vars.costPower,
-    url: vars.testUrl,
-    interval: vars.interval,
-  },
+local AutoGroup = Group {
+  groupType_:: 'auto',
+
+  excludeType: 'direct',
+  tolerance: null,
+  costRegex: null,
+  costPower: null,
+  testUrl: defaultHealthCheckUrl,
+  interval: defaultCheckInterval,
 };
 
 local Subscription = {
   local vars = self,
 
-  name: error "'name' is required",
+  kind_:: 'provider',
+  providerType_:: 'http',
+
   url: error "'url' is required",
   proxy: null,
   interval: defaultRefreshInterval,
-  excludeFilter: '剩余|到期|套餐|流量|时间|官网|产品|充值',
+  excludeFilter: null,
   healthCheckUrl: defaultHealthCheckUrl,
   healthCheckInterval: defaultCheckInterval,
-  nameRewrites: [
-    {
-      pattern: '(\\d+(?:\\.\\d+)?)(X|倍率)',
-      target: '$1x',
-    },
-  ],
-
-  assert vars.proxy == null || isTargetRef(vars.proxy) : 'Subscription.proxy must be a group/proxy object or mihomo.DIRECT/REJECT',
+  nameRewrites: [],
 
   mihomo_:: proxyApi.ProxyProvider {
     type: 'http',
@@ -149,7 +236,7 @@ local Subscription = {
       url: vars.healthCheckUrl,
       interval: vars.healthCheckInterval,
     },
-    override: if vars.nameRewrites != null && std.length(vars.nameRewrites) > 0 then proxyApi.Override {
+    override: if std.length(vars.nameRewrites) > 0 then proxyApi.Override {
       'proxy-name': [proxyApi.OverrideProxyName + r for r in vars.nameRewrites],
     } else null,
   },
@@ -158,14 +245,15 @@ local Subscription = {
 local InlineProvider = {
   local vars = self,
 
-  name: error "'name' is required",
+  kind_:: 'provider',
+  providerType_:: 'inline',
+
   nodes: [],
   prefix: null,
   healthCheckUrl: defaultHealthCheckUrl,
   healthCheckInterval: defaultCheckInterval,
   healthCheckLazy: true,
 
-  assert std.length(vars.nodes) > 0 : 'inline provider ' + vars.name + ': add at least one proxy',
   mihomo_:: proxyApi.ProxyProvider {
     type: 'inline',
     payload: vars.nodes,
@@ -184,6 +272,9 @@ local InlineProvider = {
 local RuleSet = {
   local vars = self,
 
+  kind_:: 'ruleset',
+
+  name: null,
   url: error "'url' is required",
   behavior: 'classical',
   format: 'text',
@@ -208,17 +299,16 @@ local IpSet = RuleSet {
   format: 'mrs',
 };
 
-local InlineRuleSet = {
-  local vars = self,
+local Policy = {
+  kind_:: 'policy',
 
-  payload: error "'payload' is required",
-  behavior: 'classical',
-
-  mihomo_:: ruleApi.RuleProvider {
-    type: 'inline',
-    behavior: vars.behavior,
-    payload: vars.payload,
-  },
+  routing: [],
+  otherwise: error "'otherwise' is required",
+  domesticRuleSets: [],
+  routeExcludeSets: [],
+  remoteNameservers: null,
+  fakeIpBypassDomains: [],
+  skipSniffDomains: [],
 };
 
 local Tailnet = {
@@ -274,7 +364,6 @@ local NativeCapture = {
   capturePorts: [22, 80, 443, 8080, 8443],
   dnsPort: 1053,
   logLevel: 'warning',
-  routeExcludeSets: [],
   bypassDscp: [4],
 
   local capturePolicy = configApi.CapturePolicy {
@@ -316,7 +405,6 @@ local NativeCapture = {
       'include-interface': vars.lanInterfaces,
       'inet6-address': [],
       'dns-hijack': [],
-      'route-exclude-address-set': if std.length(vars.routeExcludeSets) > 0 then vars.routeExcludeSets else null,
       'route-exclude-address': [
         '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
         '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
@@ -342,157 +430,142 @@ local NativeCapture = {
   },
 };
 
-local renderRule(r) =
-  assert std.objectHas(r, 'match') || std.objectHas(r, 'set') : 'routing entry must define match or set';
-  if std.objectHas(r, 'match') then
-    assert isTargetRef(r.match) : 'routing.match must be a group object or mihomo.DIRECT/REJECT';
-    'MATCH,' + refName(r.match)
-  else
-    assert isTargetRef(r.to) : 'routing.to must be a group object or mihomo.DIRECT/REJECT';
-    'RULE-SET,%s,%s' % [r.set, refName(r.to)];
-
 local Config = {
   local vars = self,
 
+  policy: error "'policy' is required",
+  subscriptions: {},
+  useSmart: false,
   mode: 'rule',
   logLevel: 'info',
   apiAddress: ':9090',
   apiTlsAddress: null,
   localProxyPort: null,
   domesticNameservers: ['https://doh.pub/dns-query', 'https://dns.alidns.com/dns-query'],
-  domesticRuleSets: [],
-  remoteNameservers: null,
   bootstrapNameservers: ['tls://223.5.5.5', 'tls://223.6.6.6'],
+  remoteNameservers: null,
   lanNameservers: null,
-  fakeIpBypassDomains: [],
   tsNetResolver: 'system',
   excludeTunCidrs: null,
+  fakeIpBypassDomains: [],
   skipSniffDomains: [],
   capture: null,
   tailnet: null,
-  providers: [],
-  groups: [],
-  ruleSets: {},
-  routing: [],
 
-  assert std.all([isNamedRef(p) for p in vars.providers]) : 'Config.providers entries must be provider objects',
-  assert std.all([isNamedRef(g) for g in vars.groups]) : 'Config.groups entries must be group objects',
+  mihomo_::
+    local subKeys = std.objectFields(vars.subscriptions);
+    local subKeySet = std.set(subKeys);
+    assert std.all([checkRoutingEntry(vars.policy.routing[i], i) for i in std.range(0, std.length(vars.policy.routing) - 1)]);
+    assert std.all([rs.behavior == 'domain' for rs in vars.policy.domesticRuleSets]) :
+           'Policy.domesticRuleSets entries must have behavior "domain"';
+    assert std.all([rs.behavior == 'ipcidr' for rs in vars.policy.routeExcludeSets]) :
+           'Policy.routeExcludeSets entries must have behavior "ipcidr"';
 
-  local providerNames = std.set([p.name for p in vars.providers]),
-  local groupNames = std.set([g.name for g in vars.groups]),
-  local knownTargets = std.setUnion(groupNames, std.set([DIRECT, REJECT])),
+    local phases = [routingPhase(r) for r in vars.policy.routing];
+    assert vars.capture == null || phases == std.sort(phases) :
+           'Native capture requires two-phase routing: all domain rules/sets must precede ipcidr/classical rules';
 
-  assert std.length(providerNames) == std.length(vars.providers) : 'Config.providers contains duplicate names',
-  assert std.length(groupNames) == std.length(vars.groups) : 'Config.groups contains duplicate names',
-  assert std.all([
-    std.setMember(refName(p), knownTargets)
-    for g in vars.groups
-    for p in std.get(g, 'proxies', [])
-  ]) : 'group references an unknown proxy/group not in Config.groups',
-  assert std.all([
-    std.setMember(p.name, providerNames)
-    for g in vars.groups
-    for p in std.get(g, 'providers', [])
-  ]) : 'group references an unknown provider not in Config.providers',
-  assert std.all([
-    std.setMember(refName(p.proxy), knownTargets)
-    for p in vars.providers
-    if std.get(p, 'proxy') != null
-  ]) : 'provider.proxy references an unknown group not in Config.groups',
-  assert std.all([
-    std.objectHas(vars.ruleSets, r.set)
-    for r in vars.routing
-    if std.objectHas(r, 'set')
-  ]) : 'routing references an unknown rule-set',
-  assert std.all([
-    std.setMember(refName(if std.objectHas(r, 'match') then r.match else r.to), knownTargets)
-    for r in vars.routing
-  ]) : 'routing references an unknown target group not in Config.groups',
-  assert std.all([
-    std.objectHas(vars.ruleSets, s)
-    for s in vars.domesticRuleSets
-  ]) : 'Config.domesticRuleSets references an unknown rule-set',
-  assert vars.capture == null || std.all([std.objectHas(vars.ruleSets, s) for s in vars.capture.routeExcludeSets]) : 'NativeCapture.routeExcludeSets references an unknown rule-set',
+    local groupRoots =
+      [vars.policy.otherwise] +
+      [r.to for r in vars.policy.routing] +
+      [
+        vars.subscriptions[id].proxy
+        for id in subKeys
+        if vars.subscriptions[id].providerType_ == 'http' && vars.subscriptions[id].proxy != null
+      ];
+    local collectedGroups = collectGroups(groupRoots, vars.useSmart, subKeySet);
 
-  local captureRaw = if vars.capture != null then vars.capture.mihomo_ else {},
-  local tailnetRaw = if vars.tailnet != null then vars.tailnet.mihomo_ else {},
+    local collectedSets = collectRuleSets(
+      [r.set for r in vars.policy.routing if std.objectHas(r, 'set')] +
+      vars.policy.domesticRuleSets +
+      vars.policy.routeExcludeSets
+    );
+    local domesticSetNames = [resolveRuleSetName(rs) for rs in vars.policy.domesticRuleSets];
+    local routeExcludeSetNames = [resolveRuleSetName(rs) for rs in vars.policy.routeExcludeSets];
 
-  local captureGeneral = {
-    [k]: captureRaw[k]
-    for k in std.objectFields(captureRaw)
-    if k != 'dns' && k != 'sniffer' && k != 'tun' && captureRaw[k] != null
-  },
+    local effectiveRemoteNs = if vars.remoteNameservers != null then vars.remoteNameservers else vars.policy.remoteNameservers;
+    local effectiveFakeIpBypass = std.set(vars.fakeIpBypassDomains + vars.policy.fakeIpBypassDomains);
+    local effectiveSkipSniff = vars.skipSniffDomains + vars.policy.skipSniffDomains;
 
-  local basePolicy =
-    { '+.ts.net': vars.tsNetResolver } +
-    (if vars.remoteNameservers != null then {
-       ['rule-set:' + s]: vars.domesticNameservers
-       for s in vars.domesticRuleSets
-     } else {}) +
-    (if vars.lanNameservers != null then { '+.lan': vars.lanNameservers } else {}),
+    local captureRaw = if vars.capture != null then vars.capture.mihomo_ else {};
+    local tailnetRaw = if vars.tailnet != null then vars.tailnet.mihomo_ else {};
 
-  local baseDns = {
-    enable: true,
-    ipv6: true,
-    'enhanced-mode': 'fake-ip',
-    'fake-ip-filter': vars.fakeIpBypassDomains,
-    'default-nameserver': vars.bootstrapNameservers,
-    nameserver: if vars.remoteNameservers != null then vars.remoteNameservers else vars.domesticNameservers,
-    'proxy-server-nameserver': if vars.remoteNameservers != null then vars.domesticNameservers else null,
-    'nameserver-policy': basePolicy,
-  },
-  local mergedDnsBase = nonNull(baseDns) + (if vars.capture != null then nonNull(captureRaw.dns) else {}),
-  local mergedDns = configApi.DNS + mergedDnsBase + (
-    if vars.tailnet != null then {
-      'fake-ip-filter': std.set(std.get(mergedDnsBase, 'fake-ip-filter', []) + tailnetRaw.dns['fake-ip-filter']),
-      'nameserver-policy': std.get(mergedDnsBase, 'nameserver-policy', {}) + tailnetRaw.dns['nameserver-policy'],
-    } else {}
-  ),
+    local captureGeneral = {
+      [k]: captureRaw[k]
+      for k in std.objectFields(captureRaw)
+      if k != 'dns' && k != 'sniffer' && k != 'tun' && captureRaw[k] != null
+    };
 
-  local clientSniffer = configApi.Sniffer {
-    enable: true,
-    'parse-pure-ip': true,
-    sniff: {
-      HTTP: configApi.SniffProtocol { ports: [80, '8080-8880'], 'override-destination': true },
-      TLS: configApi.SniffProtocol { ports: [443, 8443], 'override-destination': true },
-      QUIC: configApi.SniffProtocol { ports: [443, 8443] },
+    local basePolicy =
+      { '+.ts.net': vars.tsNetResolver } +
+      (if effectiveRemoteNs != null then {
+         ['rule-set:' + s]: vars.domesticNameservers
+         for s in domesticSetNames
+       } else {}) +
+      (if vars.lanNameservers != null then { '+.lan': vars.lanNameservers } else {});
+
+    local baseDns = {
+      enable: true,
+      ipv6: true,
+      'enhanced-mode': 'fake-ip',
+      'fake-ip-filter': effectiveFakeIpBypass,
+      'default-nameserver': vars.bootstrapNameservers,
+      nameserver: if effectiveRemoteNs != null then effectiveRemoteNs else vars.domesticNameservers,
+      'proxy-server-nameserver': if effectiveRemoteNs != null then vars.domesticNameservers else null,
+      'nameserver-policy': basePolicy,
+    };
+    local mergedDnsBase = nonNull(baseDns) + (if vars.capture != null then nonNull(captureRaw.dns) else {});
+    local mergedDns = configApi.DNS + mergedDnsBase + (
+      if vars.tailnet != null then {
+        'fake-ip-filter': std.set(std.get(mergedDnsBase, 'fake-ip-filter', []) + tailnetRaw.dns['fake-ip-filter']),
+        'nameserver-policy': std.get(mergedDnsBase, 'nameserver-policy', {}) + tailnetRaw.dns['nameserver-policy'],
+      } else {}
+    );
+
+    local clientSniffer = configApi.Sniffer {
+      enable: true,
+      'parse-pure-ip': true,
+      sniff: {
+        HTTP: configApi.SniffProtocol { ports: [80, '8080-8880'], 'override-destination': true },
+        TLS: configApi.SniffProtocol { ports: [443, 8443], 'override-destination': true },
+        QUIC: configApi.SniffProtocol { ports: [443, 8443] },
+      },
+      'skip-domain': if std.length(effectiveSkipSniff) > 0 then effectiveSkipSniff else null,
+    };
+    local mergedSniffer =
+      if vars.capture != null then nonNull(captureRaw.sniffer) + (
+        if std.length(effectiveSkipSniff) > 0 then { 'skip-domain': effectiveSkipSniff } else {}
+      )
+      else clientSniffer;
+
+    local mergedTun =
+      if vars.capture != null then captureRaw.tun {
+        'route-exclude-address-set': if std.length(routeExcludeSetNames) > 0 then routeExcludeSetNames else null,
+      }
+      else if vars.excludeTunCidrs != null then configApi.Tun { 'route-exclude-address': vars.excludeTunCidrs }
+      else null;
+
+    local renderedRules =
+      std.flattenArrays([renderRoutingEntry(r) for r in vars.policy.routing]) +
+      ['MATCH,' + refName(vars.policy.otherwise)];
+
+    configApi.Config {
+      mode: vars.mode,
+      'log-level': vars.logLevel,
+      'external-controller': vars.apiAddress,
+      'external-controller-tls': vars.apiTlsAddress,
+      'mixed-port': vars.localProxyPort,
+      'allow-lan': if vars.localProxyPort != null then true else null,
+    } + captureGeneral {
+      tailnet: if vars.tailnet != null then tailnetRaw.tailnet else null,
+      dns: mergedDns,
+      tun: mergedTun,
+      sniffer: configApi.Sniffer + mergedSniffer,
+      'proxy-providers': if std.length(subKeys) > 0 then vars.subscriptions else null,
+      'proxy-groups': if std.length(collectedGroups) > 0 then collectedGroups else null,
+      'rule-providers': if std.length(collectedSets) > 0 then collectedSets else null,
+      rules: renderedRules,
     },
-    'skip-domain': if std.length(vars.skipSniffDomains) > 0 then vars.skipSniffDomains else null,
-  },
-  local mergedSniffer =
-    if vars.capture != null then nonNull(captureRaw.sniffer) + (
-      if std.length(vars.skipSniffDomains) > 0 then { 'skip-domain': vars.skipSniffDomains } else {}
-    )
-    else clientSniffer,
-
-  local mergedTun =
-    if vars.capture != null then captureRaw.tun
-    else if vars.excludeTunCidrs != null then configApi.Tun { 'route-exclude-address': vars.excludeTunCidrs }
-    else null,
-
-  mihomo_:: configApi.Config {
-    mode: vars.mode,
-    'log-level': vars.logLevel,
-    'external-controller': vars.apiAddress,
-    'external-controller-tls': vars.apiTlsAddress,
-    'mixed-port': vars.localProxyPort,
-    'allow-lan': if vars.localProxyPort != null then true else null,
-  } + captureGeneral {
-    tailnet: if vars.tailnet != null then tailnetRaw.tailnet else null,
-    dns: mergedDns,
-    tun: mergedTun,
-    sniffer: configApi.Sniffer + mergedSniffer,
-    'proxy-providers': if std.length(vars.providers) > 0 then {
-      [p.name]: p
-      for p in vars.providers
-    } else null,
-    'proxy-groups': if std.length(vars.groups) > 0 then vars.groups else null,
-    'rule-providers': if std.length(vars.ruleSets) > 0 then {
-      [k]: vars.ruleSets[k]
-      for k in std.objectFields(vars.ruleSets)
-    } else null,
-    rules: if std.length(vars.routing) > 0 then [renderRule(r) for r in vars.routing] else null,
-  },
 };
 
 local manifestYaml(a) = std.manifestYamlDoc(
@@ -506,6 +579,7 @@ local manifestYaml(a) = std.manifestYamlDoc(
   REJECT:: REJECT,
 
   Group:: Group,
+  AutoGroup:: AutoGroup,
   FallbackGroup:: FallbackGroup,
   UrlTestGroup:: UrlTestGroup,
   SmartGroup:: SmartGroup,
@@ -514,7 +588,7 @@ local manifestYaml(a) = std.manifestYamlDoc(
   RuleSet:: RuleSet,
   DomainSet:: DomainSet,
   IpSet:: IpSet,
-  InlineRuleSet:: InlineRuleSet,
+  Policy:: Policy,
   Tailnet:: Tailnet,
   NativeCapture:: NativeCapture,
   Config:: Config,

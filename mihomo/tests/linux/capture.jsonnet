@@ -1,8 +1,10 @@
 local configApi = import 'mihomo/config/lib/api/config.libsonnet';
+local proxyApi = import 'mihomo/config/lib/api/proxy.libsonnet';
+local ruleApi = import 'mihomo/config/lib/api/rule.libsonnet';
 local mihomo = import 'mihomo/config/lib/mihomo.libsonnet';
 
 local verifyHost = { name: 'verify-host', type: 'http', server: '127.0.0.1', port: 19081 };
-local groupGoogleAI = mihomo.Group { name: 'GoogleAI', proxies: [mihomo.DIRECT, mihomo.REJECT, verifyHost] };
+local groupGoogleAI = proxyApi.ProxyGroup { name: 'GoogleAI', type: 'select', proxies: [mihomo.DIRECT, mihomo.REJECT, verifyHost.name] };
 
 mihomo.finalize(configApi.Config {
   'external-controller': '0.0.0.0:19090',
@@ -78,7 +80,7 @@ mihomo.finalize(configApi.Config {
   'proxy-groups': [groupGoogleAI],
   'rule-providers': {
     'cn-ip': { type: 'file', behavior: 'ipcidr', format: 'yaml', path: './cn-ip.yaml' },
-    'cn-domain': mihomo.InlineRuleSet { behavior: 'domain', payload: ['download.test'] },
+    'cn-domain': ruleApi.RuleProvider { type: 'inline', behavior: 'domain', payload: ['download.test'] },
   },
   rules: ['DOMAIN,ai.test,' + groupGoogleAI.name, 'DOMAIN,vertex.test,' + groupGoogleAI.name, 'MATCH,' + mihomo.REJECT],
 })
