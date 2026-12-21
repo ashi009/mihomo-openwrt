@@ -238,71 +238,71 @@ func ParseIntents(buf []byte) ([]Assertion, error) {
 	return out, nil
 }
 
-// Eval evaluates one query against s using Mihomo's real matchers under engineMu.
+// Eval evaluates one query against s using Mihomo's real matchers under its engine lock.
 func (s *Snapshot) Eval(ctx context.Context, q Query) (Result, error) {
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
-	engineMu.Lock()
-	defer engineMu.Unlock()
-	if s == nil || s.closed {
+	if s == nil || s.engine == nil {
 		return Result{}, errSnapshotClosed
 	}
-	installSnapshotLocked(s)
-	return evalLocked(s, q)
+	var res Result
+	err := s.engine.withSnapshot(ctx, s, func() error {
+		var err error
+		res, err = evalLocked(s, q)
+		return err
+	})
+	return res, err
 }
 
-// Check audits s and verifies every assertion in cases under a single pinned Snapshot lock.
+// Check audits s and verifies every assertion in cases under a single pinned engine lock.
 func (s *Snapshot) Check(ctx context.Context, cases []Assertion, opts AuditOptions) (CheckReport, error) {
-	if err := ctx.Err(); err != nil {
-		return CheckReport{}, err
-	}
 	if opts.MaxSamples < 0 {
 		return CheckReport{}, fmt.Errorf("max-samples must be >= 0 (got %d)", opts.MaxSamples)
 	}
-	engineMu.Lock()
-	defer engineMu.Unlock()
-	if s == nil || s.closed {
+	if s == nil || s.engine == nil {
 		return CheckReport{}, errSnapshotClosed
 	}
-	installSnapshotLocked(s)
-
-	auditReport, err := auditLocked(ctx, s, opts)
+	var report CheckReport
+	err := s.engine.withSnapshot(ctx, s, func() error {
+		auditReport, err := auditLocked(ctx, s, opts)
+		if err != nil {
+			return err
+		}
+		report = CheckReport{
+			Audit: auditReport,
+			Total: len(cases),
+		}
+		for _, c := range cases {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			res, err := evalLocked(s, c.Query)
+			var caseFailures []AssertionFailure
+			if err != nil {
+				var selErr selectOverrideError
+				if !errors.As(err, &selErr) {
+					return fmt.Errorf("assertion %q: %w", c.Name, err)
+				}
+				caseFailures = []AssertionFailure{{
+					Name:   c.Name,
+					Intent: c.Intent,
+					Target: cmp.Or(c.Query.Host, c.Query.IP),
+					Field:  "select",
+					Want:   "valid selector override",
+					Got:    selErr.Error(),
+				}}
+			} else {
+				caseFailures = checkAssertion(c, res)
+			}
+			if len(caseFailures) > 0 {
+				report.Failed++
+				report.Failures = append(report.Failures, caseFailures...)
+			} else {
+				report.Passed++
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return CheckReport{}, err
-	}
-	report := CheckReport{
-		Audit: auditReport,
-		Total: len(cases),
-	}
-	for _, c := range cases {
-		if err := ctx.Err(); err != nil {
-			return CheckReport{}, err
-		}
-		res, err := evalLocked(s, c.Query)
-		var caseFailures []AssertionFailure
-		if err != nil {
-			var selErr selectOverrideError
-			if !errors.As(err, &selErr) {
-				return CheckReport{}, fmt.Errorf("assertion %q: %w", c.Name, err)
-			}
-			caseFailures = []AssertionFailure{{
-				Name:   c.Name,
-				Intent: c.Intent,
-				Target: cmp.Or(c.Query.Host, c.Query.IP),
-				Field:  "select",
-				Want:   "valid selector override",
-				Got:    selErr.Error(),
-			}}
-		} else {
-			caseFailures = checkAssertion(c, res)
-		}
-		if len(caseFailures) > 0 {
-			report.Failed++
-			report.Failures = append(report.Failures, caseFailures...)
-		} else {
-			report.Passed++
-		}
 	}
 	return report, nil
 }

@@ -98,19 +98,19 @@ type shadowKey struct {
 
 // Audit checks s for cross-target rule shadowing, DNS-bypass barriers, and non-.mrs providers.
 func (s *Snapshot) Audit(ctx context.Context, opts AuditOptions) (AuditReport, error) {
-	if err := ctx.Err(); err != nil {
-		return AuditReport{}, err
-	}
 	if opts.MaxSamples < 0 {
 		return AuditReport{}, fmt.Errorf("max-samples must be >= 0 (got %d)", opts.MaxSamples)
 	}
-	engineMu.Lock()
-	defer engineMu.Unlock()
-	if s == nil || s.closed {
+	if s == nil || s.engine == nil {
 		return AuditReport{}, errSnapshotClosed
 	}
-	installSnapshotLocked(s)
-	return auditLocked(ctx, s, opts)
+	var report AuditReport
+	err := s.engine.withSnapshot(ctx, s, func() error {
+		var err error
+		report, err = auditLocked(ctx, s, opts)
+		return err
+	})
+	return report, err
 }
 
 func auditLocked(ctx context.Context, snap *Snapshot, opts AuditOptions) (AuditReport, error) {
