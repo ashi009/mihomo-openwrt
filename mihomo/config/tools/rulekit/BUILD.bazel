@@ -1,0 +1,35 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rulekit",
+    srcs = [
+        "audit.go",
+        "eval.go",
+        "snapshot.go",
+    ],
+    importpath = "github.com/ashi009/mihomo-openwrt/mihomo/config/tools/rulekit",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_metacubex_mihomo//adapter/outboundgroup",
+        "@com_github_metacubex_mihomo//common/utils",
+        "@com_github_metacubex_mihomo//component/resource",
+        "@com_github_metacubex_mihomo//component/trie",
+        "@com_github_metacubex_mihomo//config",
+        "@com_github_metacubex_mihomo//constant",
+        "@com_github_metacubex_mihomo//constant/provider",
+        "@com_github_metacubex_mihomo//dns",
+        "@com_github_metacubex_mihomo//hub/executor",
+        "@com_github_metacubex_mihomo//log",
+        "@com_github_metacubex_mihomo//rules",
+        "@com_github_metacubex_mihomo//rules/common",
+        "@com_github_metacubex_mihomo//rules/provider",
+        "@com_github_metacubex_mihomo//tunnel",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "rulekit_test",
+    srcs = ["rulekit_test.go"],
+    embed = [":rulekit"],
+)

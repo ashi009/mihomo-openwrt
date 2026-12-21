@@ -8,8 +8,9 @@ Keep boundaries strict between repo-global build infrastructure and Mihomo domai
 - `//mihomo/` — **All Mihomo-specific runtime code, packaging, tests, and configuration**:
   - `//mihomo/component/` — First-class Go modules (`native/`, `smart/`, `tailnet/`), wired via Gazelle overrides in `MODULE.bazel`.
   - `//mihomo/config/lib/` — Generated schema bindings (`api/`) and declarative Jsonnet prototypes (`mihomo.libsonnet`).
+  - `//mihomo/config/rules/` — Read-only upstream `.mrs` building blocks (`sources.libsonnet`).
   - `//mihomo/config/template/` — Pure runtime skeletons (`runtime.libsonnet`: `FlClash`, `Native`).
-  - `//mihomo/config/tools/` — Mihomo-specific config tooling (`genapi/`).
+  - `//mihomo/config/tools/` — Mihomo-specific config tooling (`genapi/`, `rulekit/`).
   - `//mihomo/rootfs/` — OpenWrt `procd` init, `fw4` firewall, and `sysupgrade` conffiles.
   - `//mihomo/tests/` — Feature-trimming and Linux Docker netns integration tests.
 - `//patches/<upstream>/` — `git format-patch` series for third-party dependencies (`mihomo`, `sing-tun`, `tailscale`, `wireguard`, `rules_go`, `gazelle`).
@@ -25,7 +26,7 @@ Keep boundaries strict between repo-global build infrastructure and Mihomo domai
 
 ## Verification
 
-- All host tests (includes `nogo`, schema freshness, `smart_test`, trimming checks):
+- All host tests (includes `nogo`, schema freshness, `smart_test`, `rulekit_test`, trimming checks):
   ```sh
   bazel test //...
   ```
