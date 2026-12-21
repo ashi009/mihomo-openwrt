@@ -22,6 +22,8 @@ jsonnet_to_json(
     deps = [
         "//mihomo/config/lib:mihomo",
         "//mihomo/config/lib/api:config",
+        "//mihomo/config/lib/api:proxy",
+        "//mihomo/config/lib/api:rule",
     ],
 )
 

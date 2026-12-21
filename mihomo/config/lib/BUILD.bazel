@@ -1,4 +1,4 @@
-load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library")
+load("@rules_jsonnet//jsonnet:jsonnet.bzl", "jsonnet_library", "jsonnet_to_json_test")
 
 jsonnet_library(
     name = "mihomo",
@@ -10,3 +10,40 @@ jsonnet_library(
         "//mihomo/config/lib/api:rule",
     ],
 )
+
+jsonnet_to_json_test(
+    name = "mihomo_valid_test",
+    size = "small",
+    src = "mihomo_test.jsonnet",
+    error = 0,
+    ext_strs = {"case": "valid"},
+    deps = [
+        ":mihomo",
+        "//mihomo/config/template:runtime",
+    ],
+)
+
+[
+    jsonnet_to_json_test(
+        name = "mihomo_%s_test" % case,
+        size = "small",
+        src = "mihomo_test.jsonnet",
+        error = 1,
+        ext_strs = {"case": case},
+        deps = [
+            ":mihomo",
+            "//mihomo/config/template:runtime",
+        ],
+    )
+    for case in [
+        "unknown_field",
+        "bad_url",
+        "classical_mrs",
+        "group_cycle",
+        "phase_order",
+        "no_resolve_domain",
+        "smart_in_flclash",
+        "ruleset_collision",
+        "match_in_routing",
+    ]
+]
