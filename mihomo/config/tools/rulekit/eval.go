@@ -94,6 +94,14 @@ type AssertionFailure struct {
 	Got    string `json:"got"`
 }
 
+// IntentReport summarizes executable intent assertion results without rule-set auditing.
+type IntentReport struct {
+	Total    int                `json:"total"`
+	Passed   int                `json:"passed"`
+	Failed   int                `json:"failed"`
+	Failures []AssertionFailure `json:"failures,omitempty"`
+}
+
 // CheckReport combines deterministic rule auditing with intent assertion results.
 type CheckReport struct {
 	Audit    AuditReport        `json:"audit"`
@@ -104,7 +112,7 @@ type CheckReport struct {
 }
 
 type intentCaseSpec struct {
-	Name   string      `yaml:"name,omitempty"`
+	Name   string `yaml:"name,omitempty"`
 	Query  `yaml:",inline"`
 	Expect Expectation `yaml:"expect"`
 }
@@ -252,6 +260,23 @@ func (s *Snapshot) Eval(ctx context.Context, q Query) (Result, error) {
 	return res, err
 }
 
+// VerifyIntents evaluates every assertion in cases against s without running rule-set auditing.
+func (s *Snapshot) VerifyIntents(ctx context.Context, cases []Assertion) (IntentReport, error) {
+	if s == nil || s.engine == nil {
+		return IntentReport{}, errSnapshotClosed
+	}
+	var report IntentReport
+	err := s.engine.withSnapshot(ctx, s, func() error {
+		var err error
+		report, err = verifyIntentsLocked(ctx, s, cases)
+		return err
+	})
+	if err != nil {
+		return IntentReport{}, err
+	}
+	return report, nil
+}
+
 // Check audits s and verifies every assertion in cases under a single pinned engine lock.
 func (s *Snapshot) Check(ctx context.Context, cases []Assertion, opts AuditOptions) (CheckReport, error) {
 	if opts.MaxSamples < 0 {
@@ -266,43 +291,55 @@ func (s *Snapshot) Check(ctx context.Context, cases []Assertion, opts AuditOptio
 		if err != nil {
 			return err
 		}
-		report = CheckReport{
-			Audit: auditReport,
-			Total: len(cases),
+		intentReport, err := verifyIntentsLocked(ctx, s, cases)
+		if err != nil {
+			return err
 		}
-		for _, c := range cases {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			res, err := evalLocked(s, c.Query)
-			var caseFailures []AssertionFailure
-			if err != nil {
-				var selErr selectOverrideError
-				if !errors.As(err, &selErr) {
-					return fmt.Errorf("assertion %q: %w", c.Name, err)
-				}
-				caseFailures = []AssertionFailure{{
-					Name:   c.Name,
-					Intent: c.Intent,
-					Target: cmp.Or(c.Query.Host, c.Query.IP),
-					Field:  "select",
-					Want:   "valid selector override",
-					Got:    selErr.Error(),
-				}}
-			} else {
-				caseFailures = checkAssertion(c, res)
-			}
-			if len(caseFailures) > 0 {
-				report.Failed++
-				report.Failures = append(report.Failures, caseFailures...)
-			} else {
-				report.Passed++
-			}
+		report = CheckReport{
+			Audit:    auditReport,
+			Total:    intentReport.Total,
+			Passed:   intentReport.Passed,
+			Failed:   intentReport.Failed,
+			Failures: intentReport.Failures,
 		}
 		return nil
 	})
 	if err != nil {
 		return CheckReport{}, err
+	}
+	return report, nil
+}
+
+func verifyIntentsLocked(ctx context.Context, s *Snapshot, cases []Assertion) (IntentReport, error) {
+	report := IntentReport{Total: len(cases)}
+	for _, c := range cases {
+		if err := ctx.Err(); err != nil {
+			return IntentReport{}, err
+		}
+		res, err := evalLocked(s, c.Query)
+		var caseFailures []AssertionFailure
+		if err != nil {
+			var selErr selectOverrideError
+			if !errors.As(err, &selErr) {
+				return IntentReport{}, fmt.Errorf("assertion %q: %w", c.Name, err)
+			}
+			caseFailures = []AssertionFailure{{
+				Name:   c.Name,
+				Intent: c.Intent,
+				Target: cmp.Or(c.Query.Host, c.Query.IP),
+				Field:  "select",
+				Want:   "valid selector override",
+				Got:    selErr.Error(),
+			}}
+		} else {
+			caseFailures = checkAssertion(c, res)
+		}
+		if len(caseFailures) > 0 {
+			report.Failed++
+			report.Failures = append(report.Failures, caseFailures...)
+		} else {
+			report.Passed++
+		}
 	}
 	return report, nil
 }
@@ -400,25 +437,7 @@ func evalLocked(snap *Snapshot, q Query) (Result, error) {
 		res.TargetChain = chain
 		res.FinalOutbound = final
 	default:
-		helper := C.RuleMatchHelper{
-			CheckPassRule: func(adapterName string) bool {
-				adapter, ok := snap.cfg.Proxies[adapterName]
-				if !ok {
-					return false
-				}
-				for hop := 0; hop < maxUnwrapHops && adapter != nil; hop++ {
-					if adapter.Type() == C.PassRule {
-						return true
-					}
-					next := adapter.Unwrap(metadata, false)
-					if next == nil || next == adapter {
-						return false
-					}
-					adapter = next
-				}
-				return false
-			},
-		}
+		helper := newRuleMatchHelper(snap, metadata)
 		for idx, rawRule := range snap.cfg.Rules {
 			rule := unwrapRule(rawRule)
 			if rule == nil {
@@ -529,6 +548,28 @@ func applySelectOverrides(snap *Snapshot, overrides map[string]string) (func(), 
 	}
 	committed = true
 	return restore, nil
+}
+
+func newRuleMatchHelper(snap *Snapshot, metadata *C.Metadata) C.RuleMatchHelper {
+	return C.RuleMatchHelper{
+		CheckPassRule: func(adapterName string) bool {
+			adapter, ok := snap.cfg.Proxies[adapterName]
+			if !ok {
+				return false
+			}
+			for hop := 0; hop < maxUnwrapHops && adapter != nil; hop++ {
+				if adapter.Type() == C.PassRule {
+					return true
+				}
+				next := adapter.Unwrap(metadata, false)
+				if next == nil || next == adapter {
+					return false
+				}
+				adapter = next
+			}
+			return false
+		},
+	}
 }
 
 func unwrapRule(r C.Rule) C.Rule {

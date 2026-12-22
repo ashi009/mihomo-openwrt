@@ -4,11 +4,14 @@ go_binary(
     name = "rulekit",
     srcs = [
         "cmd_check.go",
+        "cmd_mcp.go",
         "main.go",
+        "mcp.go",
     ],
     visibility = ["//visibility:public"],
     deps = [
         "//mihomo/config/tools/rulekit",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
@@ -18,10 +21,14 @@ go_test(
     srcs = [
         "cmd_check.go",
         "cmd_check_test.go",
+        "cmd_mcp.go",
         "main.go",
+        "mcp.go",
+        "mcp_test.go",
     ],
     deps = [
         "//mihomo/config/tools/rulekit",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@com_github_spf13_cobra//:cobra",
     ],
 )

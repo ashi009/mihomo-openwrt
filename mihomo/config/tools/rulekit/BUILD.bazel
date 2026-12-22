@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "audit.go",
         "eval.go",
+        "inspect.go",
         "snapshot.go",
     ],
     importpath = "github.com/ashi009/mihomo-openwrt/mihomo/config/tools/rulekit",
