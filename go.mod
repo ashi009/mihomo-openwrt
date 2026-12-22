@@ -9,6 +9,7 @@ require (
 	github.com/metacubex/sing-tun v0.4.29
 	github.com/miekg/dns v1.1.73
 	github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a
+	github.com/spf13/cobra v1.9.1
 	github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889
 	go.uber.org/automaxprocs v1.6.0
 	golang.org/x/net v0.62.0
@@ -133,6 +134,7 @@ require (
 	github.com/sina-ghaderi/rabaead v0.0.0-20220730151906-ab6e06b96e8c // indirect
 	github.com/sina-ghaderi/rabbitio v0.0.0-20220730151941-9ce26f4f872e // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
+	github.com/spf13/pflag v1.0.6 // indirect
 	github.com/stangelandcl/ppmd v0.1.1 // indirect
 	github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d // indirect
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 // indirect

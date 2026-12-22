@@ -13,6 +13,7 @@ jsonnet_to_json(
     deps = [
         "//mihomo/config/lib:mihomo",
         "//mihomo/config/lib/api:proxy",
+        "//mihomo/config/rules:sources",
         "//mihomo/config/template:runtime",
     ],
 )

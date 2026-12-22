@@ -42,10 +42,19 @@ Package installation registers and enables the `procd` service without bundling 
 Configuration uses three Jsonnet layers so fields never drift from upstream Go structs and public skeletons stay separate from private subscriptions:
 
 1. **Generated Schema API ([`mihomo/config/lib/api/`](mihomo/config/lib/api/))**: Generated from Go ASTs (`mihomo`, `sing-tun`, `tailnet`) and verified by `*_schema_test`.
-2. **Declarative Prototypes ([`mihomo/config/lib/mihomo.libsonnet`](mihomo/config/lib/mihomo.libsonnet))**: Typed builders (`Config`, `Policy`, `Group`, `AutoGroup`, `Subscription`, `InlineProvider`, `RuleSet`, `DomainSet`, `IpSet`, `NativeCapture`, `Tailnet`) with compile-time static checks.
-3. **Runtime Skeletons ([`mihomo/config/template/runtime.libsonnet`](mihomo/config/template/runtime.libsonnet))**: Pure `FlClash` and `Native` target runtime skeletons.
+2. **Declarative Prototypes ([`mihomo/config/lib/mihomo.libsonnet`](mihomo/config/lib/mihomo.libsonnet))**: Typed builders (`Config`, `Policy`, `Group`, `AutoGroup`, `Subscription`, `InlineProvider`, `RuleSet`, `DomainSet`, `IpSet`, `NativeCapture`, `Tailnet`) with intent-layer checks and auto-collected groups/rule-providers.
+3. **Upstream `.mrs` Catalog ([`mihomo/config/rules/sources.libsonnet`](mihomo/config/rules/sources.libsonnet))**: Read-only upstream `.mrs` building blocks (MetaCubeX, Quixotic, AWAvenue).
+4. **Runtime Skeletons ([`mihomo/config/template/runtime.libsonnet`](mihomo/config/template/runtime.libsonnet))**: Pure `FlClash` and `Native` target runtime skeletons.
 
-See [`mihomo/config/example.jsonnet`](mihomo/config/example.jsonnet) (`bazel build //mihomo/config:example`) for a minimal multi-target setup.
+See [`mihomo/config/example.jsonnet`](mihomo/config/example.jsonnet) (`bazel build //mihomo/config:example`) for a minimal multi-target setup, and verify rendered configs against executable `intents.yaml` using [`rulekit check`](mihomo/config/tools/rulekit/):
+
+```sh
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- check \
+  --config bazel-bin/mihomo/config/native.yaml \
+  --intents /path/to/intents.yaml
+```
+
+Use repeatable `--override <url-prefix>=<local-dir>` flags during local testing to redirect remote `.mrs` URLs without changing deployed configs.
 
 #### Enroll Tailscale via OAuth
 
@@ -90,7 +99,7 @@ bazel build --config=linux_mipsel //mihomo
 # Build release APKs (Linux host / CI)
 bazel build --config=release //mihomo:apks
 
-# Run host tests (nogo static analysis, schema freshness, smart_test, trimming)
+# Run host tests (nogo static analysis, schema freshness, smart_test, rulekit_test, trimming)
 bazel test //...
 
 # Run race-enabled core tests
