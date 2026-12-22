@@ -82,7 +82,11 @@ func (c *mcpCmd) run(cmd *cobra.Command, _ []string) (retErr error) {
 	}
 
 	if c.listen == "" {
-		return NewMCPServer(svc).Run(cmd.Context(), &mcp.StdioTransport{})
+		err := NewMCPServer(svc).Run(cmd.Context(), &mcp.StdioTransport{})
+		if errors.Is(err, context.Canceled) && cmd.Context().Err() != nil {
+			return nil
+		}
+		return err
 	}
 
 	ln, err := net.Listen("tcp", c.listen)

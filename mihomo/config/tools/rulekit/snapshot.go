@@ -161,14 +161,17 @@ type SourceDigest struct {
 // Snapshot holds a parsed Mihomo configuration and staged rule-providers.
 // Calls against Snapshot serialize access to Mihomo's process-global tunnel state.
 type Snapshot struct {
-	engine        *mihomoEngine
-	cfg           *config.Config
-	ruleTexts     []string
-	providers     map[string]*providerMeta
-	stagingDir    string
-	sourceDigests []SourceDigest
-	dnsPolicies   []compiledDNSPolicy
-	closed        bool
+	engine            *mihomoEngine
+	cfg               *config.Config
+	ruleTexts         []string
+	providers         map[string]*providerMeta
+	stagingDir        string
+	sourceDigests     []SourceDigest
+	dnsPolicies       []compiledDNSPolicy
+	hasAuditCache     bool
+	auditCacheSamples int
+	auditCacheReport  AuditReport
+	closed            bool
 }
 
 type snapshotLoader struct {
@@ -400,6 +403,8 @@ func (e *mihomoEngine) closeSnapshot(s *Snapshot) error {
 	cfg := s.cfg
 	stagingDir := s.stagingDir
 	s.cfg = nil
+	s.hasAuditCache = false
+	s.auditCacheReport = AuditReport{}
 	e.mu.Unlock()
 
 	var errs []error
@@ -671,11 +676,15 @@ func (l *snapshotLoader) rewriteProviders(ctx context.Context) error {
 							if err != nil {
 								return fmt.Errorf("rule-provider %q: open cache %s: %w", name, dst, err)
 							}
-							_, err = l.stageProviderReader(f, idx, name, meta, mapping)
+							sum, err := l.stageProviderReader(f, idx, name, meta, mapping)
 							_ = f.Close()
 							if err != nil {
 								return fmt.Errorf("stage rule-provider %q: %w", name, err)
 							}
+							l.sourceDigests = append(l.sourceDigests, SourceDigest{
+								Path:   dst,
+								SHA256: sum,
+							})
 							cached = true
 						}
 					} else if !errors.Is(statErr, fs.ErrNotExist) {
@@ -690,9 +699,14 @@ func (l *snapshotLoader) rewriteProviders(ctx context.Context) error {
 					if err != nil {
 						return fmt.Errorf("rule-provider %q: %w", name, err)
 					}
-					if _, err := l.stageProviderReader(bytes.NewReader(data), idx, name, meta, mapping); err != nil {
+					sum, err := l.stageProviderReader(bytes.NewReader(data), idx, name, meta, mapping)
+					if err != nil {
 						return fmt.Errorf("stage rule-provider %q: %w", name, err)
 					}
+					l.sourceDigests = append(l.sourceDigests, SourceDigest{
+						Path:   dst,
+						SHA256: sum,
+					})
 					l.pendingCache = append(l.pendingCache, pendingCacheFile{
 						providerName: name,
 						rawURL:       spec.URL,

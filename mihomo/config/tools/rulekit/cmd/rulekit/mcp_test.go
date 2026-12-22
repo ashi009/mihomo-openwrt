@@ -107,6 +107,9 @@ func TestMCPExposesCanonicalToolsOverHTTPAndInMemory(t *testing.T) {
 			if tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint != wantOpenWorld {
 				t.Fatalf("tool %s OpenWorldHint = %v, want %v", tool.Name, tool.Annotations.OpenWorldHint, wantOpenWorld)
 			}
+			if tool.OutputSchema != nil {
+				t.Fatalf("tool %s unexpectedly advertises OutputSchema (%+v)", tool.Name, tool.OutputSchema)
+			}
 		}
 		slices.Sort(names)
 		if !slices.Equal(names, wantTools) {
@@ -200,7 +203,7 @@ direct-hosts:
 	loaded := callToolJSON[LoadConfigOutput](t, session, "load_config", map[string]any{
 		"config": baseCfg,
 	})
-	if loaded.Info.Mode != "rule" || len(loaded.Info.RuleProviders) != 1 || len(loaded.Info.ProxyGroups) == 0 {
+	if loaded.Info.Mode != "rule" || len(loaded.Info.RuleProviders) != 1 || len(loaded.Info.ProxyGroups) == 0 || len(loaded.Info.Rules) != 5 {
 		t.Fatalf("unexpected load_config output: %+v", loaded)
 	}
 
@@ -246,19 +249,35 @@ direct-hosts:
 		"intents_path": intentsPath,
 	})
 	checkInlineOut := callToolJSON[CheckIntentsOutput](t, session, "check_intents", map[string]any{
-		"intents_yaml": intentsYAML,
+		"intents_yaml":  intentsYAML,
+		"include_audit": true,
 	})
-	if checkFileOut.Report.Passed != 1 || checkFileOut.Report.Failed != 0 ||
-		checkInlineOut.Report.Passed != 1 || checkInlineOut.Report.Failed != 0 {
-		t.Fatalf("unexpected check_intents outputs: file=%+v inline=%+v", checkFileOut.Report, checkInlineOut.Report)
+	if checkFileOut.Report.Passed != 1 || checkFileOut.Report.Failed != 0 || checkFileOut.Audit != nil ||
+		checkInlineOut.Report.Passed != 1 || checkInlineOut.Report.Failed != 0 ||
+		checkInlineOut.Audit == nil || checkInlineOut.Audit.Summary.ShadowingPairs != 1 {
+		t.Fatalf("unexpected check_intents outputs: file=%+v inline=%+v", checkFileOut, checkInlineOut)
 	}
 
 	searchOut := callToolJSON[SearchProvidersOutput](t, session, "search_providers", map[string]any{
 		"host": "sub.direct.example",
 	})
-	if len(searchOut.Matches) != 1 || searchOut.Matches[0].Name != "direct-set" {
+	if len(searchOut.Results) != 1 || len(searchOut.Results[0].Matches) != 1 || searchOut.Results[0].Matches[0].Name != "direct-set" {
 		t.Fatalf("unexpected search_providers output: %+v", searchOut)
 	}
+	batchSearch := callToolJSON[SearchProvidersOutput](t, session, "search_providers", map[string]any{
+		"probes": []map[string]any{
+			{"host": "sub.direct.example"},
+			{"host": "miss.example"},
+		},
+	})
+	if len(batchSearch.Results) != 2 || len(batchSearch.Results[0].Matches) != 1 || len(batchSearch.Results[1].Matches) != 0 {
+		t.Fatalf("unexpected batch search_providers output: %+v", batchSearch)
+	}
+	callToolExpectToolError(t, session, "search_providers", map[string]any{})
+	callToolExpectToolError(t, session, "search_providers", map[string]any{
+		"host":   "sub.direct.example",
+		"probes": []map[string]any{{"host": "sub.direct.example"}},
+	})
 
 	diffOut := callToolJSON[DiffConfigsOutput](t, session, "diff_configs", map[string]any{
 		"base_config": baseCfg,
@@ -268,13 +287,40 @@ direct-hosts:
 			{"host": "added.example"},
 		},
 	})
-	if diffOut.TotalQueries != 2 || diffOut.UnchangedCount != 1 || len(diffOut.Changes) != 1 {
+	if diffOut.TotalQueries != 2 || diffOut.UnchangedCount != 1 || len(diffOut.Changes) != 1 ||
+		diffOut.BaseAuditSummary != nil || diffOut.HeadAuditSummary != nil {
 		t.Fatalf("unexpected diff_configs output: %+v", diffOut)
 	}
-	if diffOut.Changes[0].Query.Host != "added.example" ||
-		diffOut.Changes[0].Base.FinalOutbound != "REJECT" ||
-		diffOut.Changes[0].Head.FinalOutbound != "DIRECT" {
+	if diffOut.Changes[0].Query.Host != "added.example" {
 		t.Fatalf("unexpected query diff: %+v", diffOut.Changes[0])
+	}
+	var sawFinalChange bool
+	for _, ch := range diffOut.Changes[0].Changes {
+		if ch.Field == "final" && ch.Base == "REJECT" && ch.Head == "DIRECT" {
+			sawFinalChange = true
+		}
+	}
+	if !sawFinalChange {
+		t.Fatalf("expected final REJECT->DIRECT change, got %+v", diffOut.Changes[0].Changes)
+	}
+
+	// Reusing the warm snapshot inside diff_configs must leave it open for subsequent tools.
+	afterDiff := callToolJSON[EvalOutput](t, session, "eval", map[string]any{
+		"queries": []map[string]any{{"host": "a.direct.example"}},
+	})
+	if afterDiff.ConfigPath != baseCfg || afterDiff.Results[0].FinalOutbound != "DIRECT" {
+		t.Fatalf("expected warm snapshot intact after diff_configs, got %+v", afterDiff)
+	}
+
+	diffWithAudit := callToolJSON[DiffConfigsOutput](t, session, "diff_configs", map[string]any{
+		"base_config":   baseCfg,
+		"head_config":   headCfg,
+		"include_audit": true,
+		"queries":       []map[string]any{{"host": "a.direct.example"}},
+	})
+	if diffWithAudit.BaseAuditSummary == nil || diffWithAudit.HeadAuditSummary == nil ||
+		diffWithAudit.BaseAuditSummary.ShadowingPairs != 1 {
+		t.Fatalf("expected audit summaries when include_audit=true, got %+v", diffWithAudit)
 	}
 
 	// Updating baseCfg on disk triggers automatic snapshot reload on next tool call.
@@ -632,9 +678,72 @@ rules:
 	if diffOut.UnchangedCount != 0 || len(diffOut.Changes) != 1 {
 		t.Fatalf("expected DNS change to be reported, got %+v", diffOut)
 	}
-	fields := diffOut.Changes[0].ChangedFields
-	if !slices.Contains(fields, "dns_servers") || !slices.Contains(fields, "dns_bypass_enabled") {
-		t.Fatalf("ChangedFields = %v, want dns_servers and dns_bypass_enabled", fields)
+	var sawDNSServers, sawDNSBypass bool
+	for _, ch := range diffOut.Changes[0].Changes {
+		switch ch.Field {
+		case "dns_servers":
+			sawDNSServers = true
+		case "dns_bypass_enabled":
+			sawDNSBypass = true
+		}
+	}
+	if !sawDNSServers || !sawDNSBypass {
+		t.Fatalf("Changes = %+v, want dns_servers and dns_bypass_enabled", diffOut.Changes[0].Changes)
+	}
+}
+
+func TestMCPDiffConfigsInvalidatesCachedHTTPProvider(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rawURL := "https://rules.test/rules.yaml"
+	cfgA := filepath.Join(dir, "a.yaml")
+	cfgB := filepath.Join(dir, "b.yaml")
+	body := "mode: rule\nrule-providers:\n  p:\n    type: http\n    behavior: domain\n    url: " + rawURL + "\nrules:\n  - RULE-SET,p,DIRECT\n  - MATCH,REJECT\n"
+	if err := os.WriteFile(cfgA, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgB, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate cache file matching rulekit's cache key convention.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("payload:\n  - '+.one.example'\n"))
+	}))
+	defer srv.Close()
+	body = strings.ReplaceAll(body, rawURL, srv.URL+"/rules.yaml")
+	if err := os.WriteFile(cfgA, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgB, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := newMCPService(rulekit.LoadOptions{CacheDir: cacheDir})
+	t.Cleanup(func() { _ = svc.Close() })
+	session := connectInMemory(t, svc)
+
+	callToolJSON[LoadConfigOutput](t, session, "load_config", map[string]any{"config": cfgA})
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 cached file, got entries=%v err=%v", entries, err)
+	}
+	cachedFile := filepath.Join(cacheDir, entries[0].Name())
+	if err := os.WriteFile(cachedFile, []byte("payload:\n  - '+.two.example'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	diffOut := callToolJSON[DiffConfigsOutput](t, session, "diff_configs", map[string]any{
+		"base_config": cfgA,
+		"head_config": cfgB,
+		"queries":     []map[string]any{{"host": "one.example"}},
+	})
+	if diffOut.UnchangedCount != 1 || len(diffOut.Changes) != 0 {
+		t.Fatalf("identical configs produced false-positive diff after cache edit: %+v", diffOut)
 	}
 }
 

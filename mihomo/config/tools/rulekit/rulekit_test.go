@@ -1258,6 +1258,123 @@ rules:
 	if _, err := snap.SearchProviders(t.Context(), "", ""); err == nil {
 		t.Fatal("expected error for empty SearchProviders query")
 	}
+
+	// SearchProvidersBatch evaluates multiple probes under one call and rejects empty probes.
+	batch, err := snap.SearchProvidersBatch(t.Context(), []ProviderProbe{
+		{Host: "api.openai.com"},
+		{IP: "192.0.2.9"},
+	})
+	if err != nil {
+		t.Fatalf("SearchProvidersBatch: %v", err)
+	}
+	if len(batch) != 2 || len(batch[0].Matches) != 1 || batch[0].Matches[0].Name != "ai-domains" ||
+		len(batch[1].Matches) != 1 || batch[1].Matches[0].Name != "lan-ips" {
+		t.Fatalf("unexpected SearchProvidersBatch: %+v", batch)
+	}
+	if _, err := snap.SearchProvidersBatch(t.Context(), nil); err == nil {
+		t.Fatal("expected error for empty SearchProvidersBatch probes")
+	}
+}
+
+func TestInspectRulesDNSVerifyIntentsAndAuditCache(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "audit-cache.yaml")
+	writeFile(t, cfgPath, `
+mode: rule
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  nameserver:
+    - 1.1.1.1
+  direct-nameserver:
+    - 223.5.5.5
+  nameserver-policy:
+    '+.cn.example': 223.5.5.5
+rules:
+  - DOMAIN-SUFFIX,shadow.example,DIRECT
+  - DOMAIN,sub.shadow.example,REJECT
+  - MATCH,DIRECT
+`)
+	snap := loadSnapshot(t, LoadOptions{ConfigPath: cfgPath, Offline: true})
+
+	info, err := snap.Inspect(t.Context())
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if len(info.Rules) != 3 || info.Rules[0].Index != 0 || info.Rules[0].Target != "DIRECT" || info.Rules[2].Target != "DIRECT" {
+		t.Fatalf("unexpected SnapshotInfo.Rules: %+v", info.Rules)
+	}
+	if info.DNS == nil || !info.DNS.Enable || info.DNS.EnhancedMode != "fake-ip" ||
+		len(info.DNS.NameServers) != 1 || len(info.DNS.DirectNameServers) != 1 || len(info.DNS.Policies) != 1 {
+		t.Fatalf("unexpected SnapshotInfo.DNS: %+v", info.DNS)
+	}
+
+	report, err := snap.VerifyIntents(t.Context(), []Assertion{
+		{Name: "ok", Intent: "i", Query: Query{Host: "a.shadow.example"}, Expect: Expectation{Final: "DIRECT"}},
+		{Name: "bad", Intent: "i", Query: Query{Host: "a.shadow.example"}, Expect: Expectation{Final: "REJECT"}},
+	})
+	if err != nil {
+		t.Fatalf("VerifyIntents: %v", err)
+	}
+	if report.Total != 2 || report.Passed != 1 || report.Failed != 1 {
+		t.Fatalf("unexpected IntentReport: %+v", report)
+	}
+
+	first, err := snap.Audit(t.Context(), AuditOptions{MaxSamples: 5})
+	if err != nil {
+		t.Fatalf("Audit first: %v", err)
+	}
+	if len(first.Shadowing) != 1 || len(first.Shadowing[0].Samples) != 1 {
+		t.Fatalf("unexpected Audit report: %+v", first)
+	}
+	// Mutating the returned report must not corrupt the cached snapshot copy.
+	first.Shadowing[0].Samples[0] = "mutated"
+	second, err := snap.Audit(t.Context(), AuditOptions{MaxSamples: 5})
+	if err != nil {
+		t.Fatalf("Audit second: %v", err)
+	}
+	if second.Shadowing[0].Samples[0] == "mutated" {
+		t.Fatalf("Audit cache leaked caller mutation: %+v", second.Shadowing[0].Samples)
+	}
+
+	// dns-bypass-domain-set alone must also report DNS.CaptureBypass = true in Inspect.
+	onlySetCfg := filepath.Join(dir, "only-set-inspect.yaml")
+	writeFile(t, onlySetCfg, `
+mode: rule
+dns:
+  enable: true
+  ipv6: false
+  listen: '0.0.0.0:1053'
+  enhanced-mode: redir-host
+  nameserver: [1.1.1.1]
+tun:
+  enable: true
+  auto-route: true
+  auto-redirect: true
+  inet6-address: []
+  capture-policy:
+    sources: [192.168.0.0/16]
+    ports: [80, 443]
+    dns-port: 1053
+    bypass-mark: 7894
+    dns-bypass-domain-set: bypass-set
+rule-providers:
+  bypass-set:
+    type: inline
+    behavior: domain
+    payload:
+      - '+.only-set.example'
+rules:
+  - MATCH,DIRECT
+`)
+	onlySetSnap := loadSnapshot(t, LoadOptions{ConfigPath: onlySetCfg, Offline: true})
+	onlySetInfo, err := onlySetSnap.Inspect(t.Context())
+	if err != nil {
+		t.Fatalf("Inspect only-set: %v", err)
+	}
+	if onlySetInfo.DNS == nil || !onlySetInfo.DNS.CaptureBypass {
+		t.Fatalf("expected DNS.CaptureBypass=true for dns-bypass-domain-set alone, got %+v", onlySetInfo.DNS)
+	}
 }
 
 func TestSearchProvidersLogicRulesMetadataAndSourceDigests(t *testing.T) {

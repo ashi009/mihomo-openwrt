@@ -361,15 +361,17 @@ func (s *mcpService) audit(ctx context.Context, in AuditInput, stateless bool) (
 }
 
 type CheckIntentsInput struct {
-	Config      string `json:"config,omitempty" jsonschema:"Optional config path; reuses loaded snapshot when omitted and unchanged"`
-	IntentsPath string `json:"intents_path,omitempty" jsonschema:"Path to executable intents.yaml file (mutually exclusive with intents_yaml)"`
-	IntentsYAML string `json:"intents_yaml,omitempty" jsonschema:"Inline executable intents YAML content (mutually exclusive with intents_path)"`
-	MaxSamples  *int   `json:"max_samples,omitempty" jsonschema:"Maximum sample entries per audit finding (defaults to 20)"`
+	Config       string `json:"config,omitempty" jsonschema:"Optional config path; reuses loaded snapshot when omitted and unchanged"`
+	IntentsPath  string `json:"intents_path,omitempty" jsonschema:"Path to executable intents.yaml file (mutually exclusive with intents_yaml)"`
+	IntentsYAML  string `json:"intents_yaml,omitempty" jsonschema:"Inline executable intents YAML content (mutually exclusive with intents_path)"`
+	IncludeAudit bool   `json:"include_audit,omitempty" jsonschema:"Also include the rule-set audit report (defaults to false for fast assertion iteration)"`
+	MaxSamples   *int   `json:"max_samples,omitempty" jsonschema:"Maximum sample entries per audit finding when include_audit is true (defaults to 20)"`
 }
 
 type CheckIntentsOutput struct {
-	ConfigPath string              `json:"config_path"`
-	Report     rulekit.CheckReport `json:"report"`
+	ConfigPath string               `json:"config_path"`
+	Report     rulekit.IntentReport `json:"report"`
+	Audit      *rulekit.AuditReport `json:"audit,omitempty"`
 }
 
 func (s *mcpService) CheckIntents(ctx context.Context, in CheckIntentsInput) (CheckIntentsOutput, error) {
@@ -394,22 +396,31 @@ func (s *mcpService) checkIntents(ctx context.Context, in CheckIntentsInput, sta
 	if err != nil {
 		return CheckIntentsOutput{}, err
 	}
-	report, err := snap.Check(callCtx, cases, rulekit.AuditOptions{MaxSamples: maxSamples})
+	report, err := snap.VerifyIntents(callCtx, cases)
 	if err != nil {
 		return CheckIntentsOutput{}, err
 	}
-	return CheckIntentsOutput{ConfigPath: path, Report: report}, nil
+	out := CheckIntentsOutput{ConfigPath: path, Report: report}
+	if in.IncludeAudit {
+		auditReport, err := snap.Audit(callCtx, rulekit.AuditOptions{MaxSamples: maxSamples})
+		if err != nil {
+			return CheckIntentsOutput{}, err
+		}
+		out.Audit = &auditReport
+	}
+	return out, nil
 }
 
 type SearchProvidersInput struct {
-	Config string `json:"config,omitempty" jsonschema:"Optional config path; reuses loaded snapshot when omitted and unchanged"`
-	Host   string `json:"host,omitempty" jsonschema:"Domain/hostname to test against loaded rule-providers"`
-	IP     string `json:"ip,omitempty" jsonschema:"IP address to test against loaded rule-providers"`
+	Config string                  `json:"config,omitempty" jsonschema:"Optional config path; reuses loaded snapshot when omitted and unchanged"`
+	Probes []rulekit.ProviderProbe `json:"probes,omitempty" jsonschema:"Batch of host/ip probes (mutually exclusive with host/ip)"`
+	Host   string                  `json:"host,omitempty" jsonschema:"Single domain/hostname probe (mutually exclusive with probes)"`
+	IP     string                  `json:"ip,omitempty" jsonschema:"Single IP address probe (mutually exclusive with probes)"`
 }
 
 type SearchProvidersOutput struct {
-	ConfigPath string                  `json:"config_path"`
-	Matches    []rulekit.ProviderMatch `json:"matches"`
+	ConfigPath string                         `json:"config_path"`
+	Results    []rulekit.ProviderSearchResult `json:"results"`
 }
 
 func (s *mcpService) SearchProviders(ctx context.Context, in SearchProvidersInput) (SearchProvidersOutput, error) {
@@ -417,6 +428,18 @@ func (s *mcpService) SearchProviders(ctx context.Context, in SearchProvidersInpu
 }
 
 func (s *mcpService) searchProviders(ctx context.Context, in SearchProvidersInput, stateless bool) (SearchProvidersOutput, error) {
+	hasSingle := in.Host != "" || in.IP != ""
+	var probes []rulekit.ProviderProbe
+	switch {
+	case len(in.Probes) > 0 && hasSingle:
+		return SearchProvidersOutput{}, errors.New("probes and host/ip are mutually exclusive")
+	case len(in.Probes) > 0:
+		probes = in.Probes
+	case hasSingle:
+		probes = []rulekit.ProviderProbe{{Host: in.Host, IP: in.IP}}
+	default:
+		return SearchProvidersOutput{}, errors.New("probes or host/ip is required")
+	}
 	callCtx, cancel := s.toolContext(ctx)
 	defer cancel()
 
@@ -426,40 +449,57 @@ func (s *mcpService) searchProviders(ctx context.Context, in SearchProvidersInpu
 	if err != nil {
 		return SearchProvidersOutput{}, err
 	}
-	matches, err := snap.SearchProviders(callCtx, in.Host, in.IP)
+	results, err := snap.SearchProvidersBatch(callCtx, probes)
 	if err != nil {
 		return SearchProvidersOutput{}, err
 	}
-	return SearchProvidersOutput{ConfigPath: path, Matches: matches}, nil
+	return SearchProvidersOutput{ConfigPath: path, Results: results}, nil
 }
 
 type DiffConfigsInput struct {
-	BaseConfig  string          `json:"base_config" jsonschema:"Path to baseline Mihomo YAML config"`
-	HeadConfig  string          `json:"head_config" jsonschema:"Path to candidate Mihomo YAML config"`
-	Queries     []rulekit.Query `json:"queries,omitempty" jsonschema:"Explicit queries to compare between base and head"`
-	IntentsPath string          `json:"intents_path,omitempty" jsonschema:"Optional intents.yaml file supplying probe queries"`
-	IntentsYAML string          `json:"intents_yaml,omitempty" jsonschema:"Optional inline intents YAML supplying probe queries"`
-	CacheDir    string          `json:"cache_dir,omitempty" jsonschema:"Optional cache directory override"`
-	Overrides   []string        `json:"overrides,omitempty" jsonschema:"Optional repeatable <url-prefix>=<local-dir> overrides"`
-	Offline     *bool           `json:"offline,omitempty" jsonschema:"Require providers and geodata to load without network access"`
-	MaxSamples  *int            `json:"max_samples,omitempty" jsonschema:"Maximum sample entries per audit summary (defaults to 20)"`
+	BaseConfig   string          `json:"base_config" jsonschema:"Path to baseline Mihomo YAML config"`
+	HeadConfig   string          `json:"head_config" jsonschema:"Path to candidate Mihomo YAML config"`
+	Queries      []rulekit.Query `json:"queries,omitempty" jsonschema:"Explicit queries to compare between base and head"`
+	IntentsPath  string          `json:"intents_path,omitempty" jsonschema:"Optional intents.yaml file supplying probe queries"`
+	IntentsYAML  string          `json:"intents_yaml,omitempty" jsonschema:"Optional inline intents YAML supplying probe queries"`
+	CacheDir     string          `json:"cache_dir,omitempty" jsonschema:"Optional cache directory override"`
+	Overrides    []string        `json:"overrides,omitempty" jsonschema:"Optional repeatable <url-prefix>=<local-dir> overrides"`
+	Offline      *bool           `json:"offline,omitempty" jsonschema:"Require providers and geodata to load without network access"`
+	IncludeAudit bool            `json:"include_audit,omitempty" jsonschema:"Also compute base/head audit summaries (defaults to false)"`
+	MaxSamples   *int            `json:"max_samples,omitempty" jsonschema:"Maximum sample entries per audit summary when include_audit is true (defaults to 20)"`
+}
+
+type FieldChange struct {
+	Field string `json:"field"`
+	Base  any    `json:"base"`
+	Head  any    `json:"head"`
 }
 
 type QueryDiff struct {
-	Query         rulekit.Query  `json:"query"`
-	ChangedFields []string       `json:"changed_fields"`
-	Base          rulekit.Result `json:"base"`
-	Head          rulekit.Result `json:"head"`
+	Query   rulekit.Query `json:"query"`
+	Changes []FieldChange `json:"changes"`
 }
 
 type DiffConfigsOutput struct {
-	BaseConfig       string               `json:"base_config"`
-	HeadConfig       string               `json:"head_config"`
-	TotalQueries     int                  `json:"total_queries"`
-	UnchangedCount   int                  `json:"unchanged_count"`
-	Changes          []QueryDiff          `json:"changes,omitempty"`
-	BaseAuditSummary rulekit.AuditSummary `json:"base_audit_summary"`
-	HeadAuditSummary rulekit.AuditSummary `json:"head_audit_summary"`
+	BaseConfig       string                `json:"base_config"`
+	HeadConfig       string                `json:"head_config"`
+	TotalQueries     int                   `json:"total_queries"`
+	UnchangedCount   int                   `json:"unchanged_count"`
+	Changes          []QueryDiff           `json:"changes,omitempty"`
+	BaseAuditSummary *rulekit.AuditSummary `json:"base_audit_summary,omitempty"`
+	HeadAuditSummary *rulekit.AuditSummary `json:"head_audit_summary,omitempty"`
+}
+
+func (s *mcpService) loadOrReuseLocked(ctx context.Context, absPath string, opts rulekit.LoadOptions) (*rulekit.Snapshot, bool, error) {
+	if s.active != nil && s.activePath == absPath && s.activeOptsKey == loadOptionsKey(opts) &&
+		sourcesUnchanged(s.active.SourceDigests()) {
+		return s.active, false, nil
+	}
+	snap, err := rulekit.Load(ctx, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	return snap, true, nil
 }
 
 func (s *mcpService) DiffConfigs(ctx context.Context, in DiffConfigsInput) (out DiffConfigsOutput, retErr error) {
@@ -500,26 +540,20 @@ func (s *mcpService) DiffConfigs(ctx context.Context, in DiffConfigsInput) (out 
 		return DiffConfigsOutput{}, err
 	}
 
-	baseSnap, err := rulekit.Load(callCtx, baseOpts)
+	baseSnap, baseOwned, err := s.loadOrReuseLocked(callCtx, basePath, baseOpts)
 	if err != nil {
 		return DiffConfigsOutput{}, fmt.Errorf("load base_config: %w", err)
 	}
-	defer func() { retErr = errors.Join(retErr, baseSnap.Close()) }()
+	if baseOwned {
+		defer func() { retErr = errors.Join(retErr, baseSnap.Close()) }()
+	}
 
-	headSnap, err := rulekit.Load(callCtx, headOpts)
+	headSnap, headOwned, err := s.loadOrReuseLocked(callCtx, headPath, headOpts)
 	if err != nil {
 		return DiffConfigsOutput{}, fmt.Errorf("load head_config: %w", err)
 	}
-	defer func() { retErr = errors.Join(retErr, headSnap.Close()) }()
-
-	auditOpts := rulekit.AuditOptions{MaxSamples: maxSamples}
-	baseAudit, err := baseSnap.Audit(callCtx, auditOpts)
-	if err != nil {
-		return DiffConfigsOutput{}, fmt.Errorf("audit base_config: %w", err)
-	}
-	headAudit, err := headSnap.Audit(callCtx, auditOpts)
-	if err != nil {
-		return DiffConfigsOutput{}, fmt.Errorf("audit head_config: %w", err)
+	if headOwned {
+		defer func() { retErr = errors.Join(retErr, headSnap.Close()) }()
 	}
 
 	baseResults, err := baseSnap.EvalBatch(callCtx, queries)
@@ -532,55 +566,64 @@ func (s *mcpService) DiffConfigs(ctx context.Context, in DiffConfigsInput) (out 
 	}
 
 	out = DiffConfigsOutput{
-		BaseConfig:       basePath,
-		HeadConfig:       headPath,
-		TotalQueries:     len(queries),
-		BaseAuditSummary: baseAudit.Summary,
-		HeadAuditSummary: headAudit.Summary,
+		BaseConfig:   basePath,
+		HeadConfig:   headPath,
+		TotalQueries: len(queries),
+	}
+	if in.IncludeAudit {
+		auditOpts := rulekit.AuditOptions{MaxSamples: maxSamples}
+		baseAudit, err := baseSnap.Audit(callCtx, auditOpts)
+		if err != nil {
+			return DiffConfigsOutput{}, fmt.Errorf("audit base_config: %w", err)
+		}
+		headAudit, err := headSnap.Audit(callCtx, auditOpts)
+		if err != nil {
+			return DiffConfigsOutput{}, fmt.Errorf("audit head_config: %w", err)
+		}
+		out.BaseAuditSummary = &baseAudit.Summary
+		out.HeadAuditSummary = &headAudit.Summary
 	}
 	for i := range queries {
-		changed := diffResultFields(baseResults[i], headResults[i])
-		if len(changed) == 0 {
+		changes := diffResultFields(baseResults[i], headResults[i])
+		if len(changes) == 0 {
 			out.UnchangedCount++
 			continue
 		}
 		out.Changes = append(out.Changes, QueryDiff{
-			Query:         headResults[i].Query,
-			ChangedFields: changed,
-			Base:          baseResults[i],
-			Head:          headResults[i],
+			Query:   headResults[i].Query,
+			Changes: changes,
 		})
 	}
 	return out, nil
 }
 
-func diffResultFields(base, head rulekit.Result) []string {
-	var changed []string
+func diffResultFields(base, head rulekit.Result) []FieldChange {
+	var changes []FieldChange
 	if base.Match.Target != head.Match.Target {
-		changed = append(changed, "target")
+		changes = append(changes, FieldChange{Field: "target", Base: base.Match.Target, Head: head.Match.Target})
 	}
 	if base.FinalOutbound != head.FinalOutbound {
-		changed = append(changed, "final")
+		changes = append(changes, FieldChange{Field: "final", Base: base.FinalOutbound, Head: head.FinalOutbound})
 	}
 	if base.Match.Provider != head.Match.Provider {
-		changed = append(changed, "provider")
+		changes = append(changes, FieldChange{Field: "provider", Base: base.Match.Provider, Head: head.Match.Provider})
 	}
 	if base.DNSBypassEnabled != head.DNSBypassEnabled {
-		changed = append(changed, "dns_bypass_enabled")
+		changes = append(changes, FieldChange{Field: "dns_bypass_enabled", Base: base.DNSBypassEnabled, Head: head.DNSBypassEnabled})
 	}
 	if base.DNSBypassDirect != head.DNSBypassDirect {
-		changed = append(changed, "dns_bypass_direct")
+		changes = append(changes, FieldChange{Field: "dns_bypass_direct", Base: base.DNSBypassDirect, Head: head.DNSBypassDirect})
 	}
 	if base.DNSBypassDecided != head.DNSBypassDecided {
-		changed = append(changed, "dns_bypass_decided")
+		changes = append(changes, FieldChange{Field: "dns_bypass_decided", Base: base.DNSBypassDecided, Head: head.DNSBypassDecided})
 	}
 	if base.DNSPolicy != head.DNSPolicy {
-		changed = append(changed, "dns_policy")
+		changes = append(changes, FieldChange{Field: "dns_policy", Base: base.DNSPolicy, Head: head.DNSPolicy})
 	}
 	if !slices.Equal(base.DNSServers, head.DNSServers) {
-		changed = append(changed, "dns_servers")
+		changes = append(changes, FieldChange{Field: "dns_servers", Base: base.DNSServers, Head: head.DNSServers})
 	}
-	return changed
+	return changes
 }
 
 func loadIntentAssertions(path, inline string, required bool) ([]rulekit.Assertion, error) {
@@ -631,9 +674,9 @@ func NewMCPServer(svc *mcpService) *mcp.Server {
 
 func newMCPServer(svc *mcpService, stateless bool) *mcp.Server {
 	openWorld := !svc.defaults.Offline
-	instructions := "Read-only Mihomo config verification harness backed by real Mihomo matchers. Call load_config to pin a config and its load options (subsequent tools reuse the warm snapshot and auto-reload when tracked config or local provider files change on disk). Use eval for batch routing/DNS probes, audit for shadowing/DNS-bypass/non-MRS checks, check_intents for executable intents.yaml assertions, search_providers to locate which rule-sets match a host or IP, and diff_configs to compare two configs over a probe set."
+	instructions := "Read-only Mihomo config verification harness backed by real Mihomo matchers. Call load_config to pin a config and inspect groups, providers, ordered rules, and DNS settings (subsequent tools reuse the warm snapshot and auto-reload when tracked files change). Use eval for batch routing/DNS probes, audit for cached shadowing/DNS-bypass/non-MRS checks, check_intents for fast intents.yaml assertions (pass include_audit=true for audit output), search_providers for single or batch probes[], and diff_configs for compact field-level diffs."
 	if stateless {
-		instructions = "Read-only Mihomo config verification harness backed by real Mihomo matchers. Stateless HTTP mode uses each request's config (or the server's fixed startup --config default) and never pins per-request options across clients (subsequent tools reuse the warm snapshot when options and tracked files are unchanged on disk). Use eval for batch routing/DNS probes, audit for shadowing/DNS-bypass/non-MRS checks, check_intents for executable intents.yaml assertions, search_providers to locate which rule-sets match a host or IP, and diff_configs to compare two configs over a probe set."
+		instructions = "Read-only Mihomo config verification harness backed by real Mihomo matchers. Stateless HTTP mode uses each request's config (or the server's fixed startup --config default) and never pins per-request options across clients. Use load_config to inspect groups, providers, ordered rules, and DNS settings, eval for batch routing/DNS probes, audit for cached shadowing/DNS-bypass/non-MRS checks, check_intents for fast intents.yaml assertions (include_audit=true for audit output), search_providers for single or batch probes[], and diff_configs for compact field-level diffs."
 	}
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "rulekit",
@@ -644,9 +687,9 @@ func newMCPServer(svc *mcpService, stateless bool) *mcp.Server {
 
 	mcp.AddTool(server, readOnlyTool(
 		"load_config", "Load Mihomo config",
-		"Load or reload a Mihomo YAML config into the warm snapshot and return its mode, proxy groups, and rule-providers.",
+		"Load or reload a Mihomo YAML config into the warm snapshot and return its mode, DNS summary, proxy groups, rule-providers, and ordered rules.",
 		openWorld,
-	), func(ctx context.Context, _ *mcp.CallToolRequest, in LoadConfigInput) (*mcp.CallToolResult, LoadConfigOutput, error) {
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in LoadConfigInput) (*mcp.CallToolResult, any, error) {
 		out, err := svc.loadConfig(ctx, in, stateless)
 		return nil, out, err
 	})
@@ -655,43 +698,43 @@ func newMCPServer(svc *mcpService, stateless bool) *mcp.Server {
 		"eval", "Evaluate routing queries",
 		"Evaluate one or more host/IP/port/network queries (with optional selector overrides) against real Mihomo matchers, DNS bypass rules, and DNS policies.",
 		openWorld,
-	), func(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, EvalOutput, error) {
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, any, error) {
 		out, err := svc.eval(ctx, in, stateless)
 		return nil, out, err
 	})
 
 	mcp.AddTool(server, readOnlyTool(
 		"audit", "Audit routing rules",
-		"Check for cross-target rule shadowing, DNS-bypass barriers blocking direct domain rules, and non-.mrs or invalid rule-providers.",
+		"Check for cross-target rule shadowing, DNS-bypass barriers blocking direct domain rules, and non-.mrs or invalid rule-providers (cached per snapshot).",
 		openWorld,
-	), func(ctx context.Context, _ *mcp.CallToolRequest, in AuditInput) (*mcp.CallToolResult, AuditOutput, error) {
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in AuditInput) (*mcp.CallToolResult, any, error) {
 		out, err := svc.audit(ctx, in, stateless)
 		return nil, out, err
 	})
 
 	mcp.AddTool(server, readOnlyTool(
 		"check_intents", "Verify executable intents",
-		"Run deterministic rule auditing plus executable intents.yaml assertions (from intents_path or inline intents_yaml).",
+		"Verify executable intents.yaml assertions (from intents_path or inline intents_yaml). Set include_audit=true to also attach the rule audit report.",
 		openWorld,
-	), func(ctx context.Context, _ *mcp.CallToolRequest, in CheckIntentsInput) (*mcp.CallToolResult, CheckIntentsOutput, error) {
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in CheckIntentsInput) (*mcp.CallToolResult, any, error) {
 		out, err := svc.checkIntents(ctx, in, stateless)
 		return nil, out, err
 	})
 
 	mcp.AddTool(server, readOnlyTool(
 		"search_providers", "Search matching rule-providers",
-		"Find every loaded rule-provider whose entries match a host or IP and return the top-level rules that reference each provider.",
+		"Find every loaded rule-provider matching probes[] (or a single host/ip) and return the top-level rules referencing each provider.",
 		openWorld,
-	), func(ctx context.Context, _ *mcp.CallToolRequest, in SearchProvidersInput) (*mcp.CallToolResult, SearchProvidersOutput, error) {
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in SearchProvidersInput) (*mcp.CallToolResult, any, error) {
 		out, err := svc.searchProviders(ctx, in, stateless)
 		return nil, out, err
 	})
 
 	mcp.AddTool(server, readOnlyTool(
 		"diff_configs", "Diff two Mihomo configs",
-		"Load base_config and head_config independently and report audit summary changes plus every query whose routing or DNS decision changed.",
+		"Compare base_config and head_config (reusing the warm snapshot when matching) and return compact field-level routing/DNS diffs. Set include_audit=true for audit summaries.",
 		openWorld,
-	), func(ctx context.Context, _ *mcp.CallToolRequest, in DiffConfigsInput) (*mcp.CallToolResult, DiffConfigsOutput, error) {
+	), func(ctx context.Context, _ *mcp.CallToolRequest, in DiffConfigsInput) (*mcp.CallToolResult, any, error) {
 		out, err := svc.DiffConfigs(ctx, in)
 		return nil, out, err
 	})

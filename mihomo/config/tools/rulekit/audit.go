@@ -113,7 +113,37 @@ func (s *Snapshot) Audit(ctx context.Context, opts AuditOptions) (AuditReport, e
 	return report, err
 }
 
+func cloneAuditReport(r AuditReport) AuditReport {
+	out := AuditReport{
+		Summary: r.Summary,
+	}
+	if len(r.Shadowing) > 0 {
+		out.Shadowing = make([]ShadowFinding, len(r.Shadowing))
+		for i, f := range r.Shadowing {
+			f.Samples = slices.Clone(f.Samples)
+			out.Shadowing[i] = f
+		}
+	}
+	if r.DNSBypass != nil {
+		b := *r.DNSBypass
+		b.BlockedDirectRules = slices.Clone(b.BlockedDirectRules)
+		out.DNSBypass = &b
+	}
+	if len(r.NonMRS) > 0 {
+		out.NonMRS = make([]ProviderMRSStatus, len(r.NonMRS))
+		for i, p := range r.NonMRS {
+			p.TypeCounts = maps.Clone(p.TypeCounts)
+			p.UnsupportedSamples = slices.Clone(p.UnsupportedSamples)
+			out.NonMRS[i] = p
+		}
+	}
+	return out
+}
+
 func auditLocked(ctx context.Context, snap *Snapshot, opts AuditOptions) (AuditReport, error) {
+	if snap.hasAuditCache && snap.auditCacheSamples == opts.MaxSamples {
+		return cloneAuditReport(snap.auditCacheReport), nil
+	}
 	entries, err := buildAuditEntries(snap)
 	if err != nil {
 		return AuditReport{}, err
@@ -152,6 +182,9 @@ func auditLocked(ctx context.Context, snap *Snapshot, opts AuditOptions) (AuditR
 	report.NonMRS = auditNonMRS(snap, opts.MaxSamples)
 	report.Summary.NonMRSProviders = len(report.NonMRS)
 
+	snap.hasAuditCache = true
+	snap.auditCacheSamples = opts.MaxSamples
+	snap.auditCacheReport = cloneAuditReport(report)
 	return report, nil
 }
 
