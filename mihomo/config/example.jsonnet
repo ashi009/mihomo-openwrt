@@ -4,6 +4,7 @@
 
 local proxyApi = import 'mihomo/config/lib/api/proxy.libsonnet';
 local mihomo = import 'mihomo/config/lib/mihomo.libsonnet';
+local sources = import 'mihomo/config/rules/sources.libsonnet';
 local runtime = import 'mihomo/config/template/runtime.libsonnet';
 
 local emergencyNodes = [
@@ -28,36 +29,16 @@ local proxy = mihomo.Group {
   providers: ['emergency'],
 };
 
-local privateDomain = mihomo.DomainSet {
-  name: 'private-domain',
-  url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs',
-};
-
-local cnDomain = mihomo.DomainSet {
-  name: 'cn-domain',
-  url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs',
-};
-
-local privateIp = mihomo.IpSet {
-  name: 'private-ip',
-  url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/private.mrs',
-};
-
-local cnIp = mihomo.IpSet {
-  name: 'cn-ip',
-  url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs',
-};
-
 local examplePolicy = mihomo.Policy {
   routing: [
     { domains: ['+.ts.net'], to: mihomo.DIRECT },
-    { set: privateDomain, to: mihomo.DIRECT },
-    { set: cnDomain, to: mihomo.DIRECT },
-    { set: privateIp, to: mihomo.DIRECT, noResolve: true },
-    { set: cnIp, to: mihomo.DIRECT },
+    { set: sources.metaCubeX.privateDomain, to: mihomo.DIRECT },
+    { set: sources.metaCubeX.cnDomain, to: mihomo.DIRECT },
+    { set: sources.metaCubeX.privateIp, to: mihomo.DIRECT, noResolve: true },
+    { set: sources.metaCubeX.cnIp, to: mihomo.DIRECT },
   ],
   otherwise: proxy,
-  domesticRuleSets: [cnDomain],
+  domesticRuleSets: [sources.metaCubeX.cnDomain],
 };
 
 local Site = {
