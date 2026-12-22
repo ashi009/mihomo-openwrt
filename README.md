@@ -56,6 +56,12 @@ bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- check \
 
 Use repeatable `--override <url-prefix>=<local-dir>` flags during local testing to redirect remote `.mrs` URLs without changing deployed configs.
 
+For interactive AI-assisted debugging without reloading configs per query, run the MCP server (stdio by default, or add `--listen 127.0.0.1:8080` for Streamable HTTP at `/mcp`):
+
+```sh
+bazel run //mihomo/config/tools/rulekit/cmd/rulekit -- mcp --config /path/to/native.yaml
+```
+
 #### Enroll Tailscale via OAuth
 
 Mint a single-use non-ephemeral auth key locally with the version-pinned helper (credentials remain on your workstation):

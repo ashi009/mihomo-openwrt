@@ -2,7 +2,9 @@
 // audit checks against Mihomo's real matchers.
 //
 // Snapshot operations serialize access to Mihomo's process-global C.Path,
-// geodata URLs, log level, and tunnel state through mihomoEngine.
+// geodata URLs, and tunnel state through mihomoEngine. Mihomo's log level is
+// silenced once per process to keep stdout clean for MCP stdio and avoid data
+// races with proxy finalizers.
 package rulekit
 
 import (
@@ -48,12 +50,19 @@ import (
 const httpFetchTimeout = 20 * time.Second
 
 // mihomoEngine serializes access to Mihomo's process-global C.Path,
-// geodata URLs, log level, and tunnel state.
+// geodata URLs, and tunnel state.
 type mihomoEngine struct {
-	mu          sync.Mutex
-	active      *Snapshot
-	prevMode    tunnel.TunnelMode
-	hasPrevMode bool
+	mu              sync.Mutex
+	silenceLogsOnce sync.Once
+	active          *Snapshot
+	prevMode        tunnel.TunnelMode
+	hasPrevMode     bool
+}
+
+func (e *mihomoEngine) silenceLogs() {
+	e.silenceLogsOnce.Do(func() {
+		log.SetLevel(log.SILENT)
+	})
 }
 
 var defaultEngine mihomoEngine
@@ -143,16 +152,23 @@ type compiledDNSPolicy struct {
 	trie    *trie.DomainTrie[dnsPolicyTarget]
 }
 
+// SourceDigest records a local file path and the SHA-256 of the exact bytes loaded into a Snapshot.
+type SourceDigest struct {
+	Path   string
+	SHA256 [sha256.Size]byte
+}
+
 // Snapshot holds a parsed Mihomo configuration and staged rule-providers.
 // Calls against Snapshot serialize access to Mihomo's process-global tunnel state.
 type Snapshot struct {
-	engine      *mihomoEngine
-	cfg         *config.Config
-	ruleTexts   []string
-	providers   map[string]*providerMeta
-	stagingDir  string
-	dnsPolicies []compiledDNSPolicy
-	closed      bool
+	engine        *mihomoEngine
+	cfg           *config.Config
+	ruleTexts     []string
+	providers     map[string]*providerMeta
+	stagingDir    string
+	sourceDigests []SourceDigest
+	dnsPolicies   []compiledDNSPolicy
+	closed        bool
 }
 
 type snapshotLoader struct {
@@ -162,6 +178,7 @@ type snapshotLoader struct {
 	stagingDir       string
 	rawCfg           *config.RawConfig
 	ruleTexts        []string
+	sourceDigests    []SourceDigest
 	metas            map[string]*providerMeta
 	pendingCache     []pendingCacheFile
 	fetchedProviders map[string]string
@@ -208,6 +225,7 @@ func Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) {
 		stagingDir:       stagingDir,
 		rawCfg:           rawCfg,
 		ruleTexts:        slices.Clone(rawCfg.Rule),
+		sourceDigests:    []SourceDigest{{Path: absCfg, SHA256: sha256.Sum256(buf)}},
 		metas:            make(map[string]*providerMeta, len(rawCfg.RuleProvider)),
 		fetchedProviders: make(map[string]string),
 	}
@@ -236,20 +254,19 @@ func Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) {
 }
 
 func (e *mihomoEngine) unmarshalRawConfig(buf []byte) (*config.RawConfig, error) {
+	e.silenceLogs()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return config.UnmarshalRawConfig(buf)
 }
 
 func (e *mihomoEngine) load(l *snapshotLoader) (*Snapshot, error) {
+	e.silenceLogs()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	prevHome := C.Path.HomeDir()
 	defer C.SetHomeDir(prevHome)
-	prevLevel := log.Level()
-	log.SetLevel(log.SILENT)
-	defer log.SetLevel(prevLevel)
 	C.SetHomeDir(l.stagingDir)
 
 	if l.opts.Offline {
@@ -264,12 +281,21 @@ func (e *mihomoEngine) load(l *snapshotLoader) (*Snapshot, error) {
 		return nil, fmt.Errorf("parse %s: %w", l.absCfg, err)
 	}
 
+	sourceDigests := slices.Clone(l.sourceDigests)
+	slices.SortFunc(sourceDigests, func(a, b SourceDigest) int {
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.SHA256[:], b.SHA256[:])
+	})
+	sourceDigests = slices.Compact(sourceDigests)
 	snap := &Snapshot{
-		engine:     e,
-		cfg:        cfg,
-		ruleTexts:  l.ruleTexts,
-		providers:  l.metas,
-		stagingDir: l.stagingDir,
+		engine:        e,
+		cfg:           cfg,
+		ruleTexts:     l.ruleTexts,
+		providers:     l.metas,
+		stagingDir:    l.stagingDir,
+		sourceDigests: sourceDigests,
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
 		pp := cfg.Providers[name]
@@ -340,6 +366,11 @@ func (e *mihomoEngine) withSnapshot(ctx context.Context, s *Snapshot, fn func() 
 	}
 	e.installLocked(s)
 	return fn()
+}
+
+// SourceDigests returns the sorted, deduplicated local file paths and SHA-256 digests loaded into s.
+func (s *Snapshot) SourceDigests() []SourceDigest {
+	return slices.Clone(s.sourceDigests)
 }
 
 // Close clears global tunnel references held by this Snapshot, stops providers, and deletes staging files.
@@ -567,7 +598,15 @@ func (l *snapshotLoader) stageOverrideFile(rawURL string, idx int, name string, 
 	if info.IsDir() {
 		return true, fmt.Errorf("override file is a directory for %s (expected %s)", rawURL, filepath.Join(absDir, filepath.FromSlash(rel)))
 	}
-	return true, l.stageProviderReader(f, idx, name, meta, mapping)
+	sum, err := l.stageProviderReader(f, idx, name, meta, mapping)
+	if err != nil {
+		return true, err
+	}
+	l.sourceDigests = append(l.sourceDigests, SourceDigest{
+		Path:   filepath.Join(absDir, filepath.FromSlash(rel)),
+		SHA256: sum,
+	})
+	return true, nil
 }
 
 func (l *snapshotLoader) rewriteProviders(ctx context.Context) error {
@@ -632,7 +671,7 @@ func (l *snapshotLoader) rewriteProviders(ctx context.Context) error {
 							if err != nil {
 								return fmt.Errorf("rule-provider %q: open cache %s: %w", name, dst, err)
 							}
-							err = l.stageProviderReader(f, idx, name, meta, mapping)
+							_, err = l.stageProviderReader(f, idx, name, meta, mapping)
 							_ = f.Close()
 							if err != nil {
 								return fmt.Errorf("stage rule-provider %q: %w", name, err)
@@ -651,7 +690,7 @@ func (l *snapshotLoader) rewriteProviders(ctx context.Context) error {
 					if err != nil {
 						return fmt.Errorf("rule-provider %q: %w", name, err)
 					}
-					if err := l.stageProviderReader(bytes.NewReader(data), idx, name, meta, mapping); err != nil {
+					if _, err := l.stageProviderReader(bytes.NewReader(data), idx, name, meta, mapping); err != nil {
 						return fmt.Errorf("stage rule-provider %q: %w", name, err)
 					}
 					l.pendingCache = append(l.pendingCache, pendingCacheFile{
@@ -685,11 +724,15 @@ func (l *snapshotLoader) rewriteProviders(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("rule-provider %q open %s: %w", name, filePath, err)
 			}
-			err = l.stageProviderReader(f, idx, name, meta, mapping)
+			sum, err := l.stageProviderReader(f, idx, name, meta, mapping)
 			_ = f.Close()
 			if err != nil {
 				return fmt.Errorf("stage rule-provider %q: %w", name, err)
 			}
+			l.sourceDigests = append(l.sourceDigests, SourceDigest{
+				Path:   filePath,
+				SHA256: sum,
+			})
 		default:
 			return fmt.Errorf("rule-provider %q unsupported type %q", name, spec.Type)
 		}
@@ -699,11 +742,12 @@ func (l *snapshotLoader) rewriteProviders(ctx context.Context) error {
 	return nil
 }
 
-func (l *snapshotLoader) stageProviderReader(r io.Reader, idx int, name string, meta *providerMeta, mapping map[string]any) error {
+func (l *snapshotLoader) stageProviderReader(r io.Reader, idx int, name string, meta *providerMeta, mapping map[string]any) ([sha256.Size]byte, error) {
 	relStage := filepath.Join("providers", fmt.Sprintf("%03d_%s", idx, sanitizeFilename(name)))
 	dstPath := filepath.Join(l.stagingDir, relStage)
-	if err := copyFile(r, dstPath); err != nil {
-		return err
+	sum, err := copyAndHashFile(r, dstPath)
+	if err != nil {
+		return sum, err
 	}
 	meta.stagedPath = dstPath
 	mapping["type"] = "file"
@@ -713,19 +757,23 @@ func (l *snapshotLoader) stageProviderReader(r io.Reader, idx int, name string, 
 	delete(mapping, "proxy")
 	delete(mapping, "header")
 	delete(mapping, "size-limit")
-	return nil
+	return sum, nil
 }
 
-func copyFile(in io.Reader, dstPath string) (err error) {
+func copyAndHashFile(in io.Reader, dstPath string) (sum [sha256.Size]byte, err error) {
 	out, err := os.Create(dstPath)
 	if err != nil {
-		return err
+		return sum, err
 	}
 	defer func() {
 		err = errors.Join(err, out.Close())
 	}()
-	_, err = io.Copy(out, in)
-	return err
+	h := sha256.New()
+	if _, err = io.Copy(out, io.TeeReader(in, h)); err != nil {
+		return sum, err
+	}
+	h.Sum(sum[:0])
+	return sum, nil
 }
 
 func writeFileAtomic(dst string, data []byte) error {
@@ -793,11 +841,15 @@ func (l *snapshotLoader) rewriteProxyProviders() error {
 		if err != nil {
 			return fmt.Errorf("proxy-provider %q open %s: %w", name, filePath, err)
 		}
-		err = copyFile(f, filepath.Join(l.stagingDir, relStage))
+		sum, err := copyAndHashFile(f, filepath.Join(l.stagingDir, relStage))
 		_ = f.Close()
 		if err != nil {
 			return fmt.Errorf("stage proxy-provider %q: %w", name, err)
 		}
+		l.sourceDigests = append(l.sourceDigests, SourceDigest{
+			Path:   filePath,
+			SHA256: sum,
+		})
 		mapping["path"] = relStage
 	}
 	return nil

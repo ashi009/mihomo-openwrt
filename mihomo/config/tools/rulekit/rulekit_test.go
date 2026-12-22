@@ -1160,3 +1160,194 @@ rules:
 		t.Fatalf("unexpected check report: %+v", report)
 	}
 }
+
+func TestInspectEvalBatchAndSearchProviders(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "inspect.yaml")
+	writeFile(t, cfgPath, `
+mode: rule
+proxy-groups:
+  - name: AI
+    type: select
+    proxies: [DIRECT, REJECT]
+rule-providers:
+  ai-domains:
+    type: inline
+    behavior: domain
+    payload:
+      - '+.openai.com'
+  lan-ips:
+    type: inline
+    behavior: ipcidr
+    payload:
+      - 192.0.2.0/24
+rules:
+  - RULE-SET,ai-domains,AI
+  - RULE-SET,lan-ips,DIRECT,no-resolve
+  - MATCH,REJECT
+`)
+	snap := loadSnapshot(t, LoadOptions{ConfigPath: cfgPath, Offline: true})
+
+	info, err := snap.Inspect(t.Context())
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.Mode != "rule" || info.TotalRules != 3 || len(info.RuleProviders) != 2 {
+		t.Fatalf("unexpected SnapshotInfo: %+v", info)
+	}
+	var foundAI bool
+	for _, g := range info.ProxyGroups {
+		if g.Name == "AI" {
+			foundAI = true
+			if g.Type != "Selector" || g.Now != "DIRECT" || len(g.Options) != 2 {
+				t.Fatalf("unexpected AI group info: %+v", g)
+			}
+		}
+	}
+	if !foundAI {
+		t.Fatalf("AI group missing from Inspect: %+v", info.ProxyGroups)
+	}
+
+	results, err := snap.EvalBatch(t.Context(), []Query{
+		{Host: "api.openai.com"},
+		{Host: "api.openai.com", SelectOverrides: map[string]string{"AI": "REJECT"}},
+		{Host: "api.openai.com"},
+		{IP: "192.0.2.42"},
+	})
+	if err != nil {
+		t.Fatalf("EvalBatch: %v", err)
+	}
+	if len(results) != 4 ||
+		results[0].FinalOutbound != "DIRECT" ||
+		results[1].FinalOutbound != "REJECT" ||
+		results[2].FinalOutbound != "DIRECT" ||
+		results[3].FinalOutbound != "DIRECT" {
+		t.Fatalf("unexpected EvalBatch results: %+v", results)
+	}
+
+	// Partial select override failure must restore already-changed groups.
+	if _, err := snap.Eval(t.Context(), Query{
+		Host:            "api.openai.com",
+		SelectOverrides: map[string]string{"AI": "REJECT", "MISSING": "DIRECT"},
+	}); err == nil {
+		t.Fatal("expected error for partial invalid select override")
+	}
+	afterErr, err := snap.Eval(t.Context(), Query{Host: "api.openai.com"})
+	if err != nil {
+		t.Fatalf("Eval after failed override: %v", err)
+	}
+	if afterErr.FinalOutbound != "DIRECT" {
+		t.Fatalf("expected AI selector restored to DIRECT after partial override failure, got %+v", afterErr)
+	}
+
+	matches, err := snap.SearchProviders(t.Context(), "api.openai.com", "")
+	if err != nil {
+		t.Fatalf("SearchProviders domain: %v", err)
+	}
+	if len(matches) != 1 || matches[0].Name != "ai-domains" || len(matches[0].UsedByRules) != 1 ||
+		matches[0].UsedByRules[0].Target != "AI" || !matches[0].UsedByRules[0].RuleMatches {
+		t.Fatalf("unexpected domain SearchProviders: %+v", matches)
+	}
+	ipMatches, err := snap.SearchProviders(t.Context(), "", "192.0.2.9")
+	if err != nil {
+		t.Fatalf("SearchProviders ip: %v", err)
+	}
+	if len(ipMatches) != 1 || ipMatches[0].Name != "lan-ips" || len(ipMatches[0].UsedByRules) != 1 || !ipMatches[0].UsedByRules[0].RuleMatches {
+		t.Fatalf("unexpected ip SearchProviders: %+v", ipMatches)
+	}
+	if _, err := snap.SearchProviders(t.Context(), "", ""); err == nil {
+		t.Fatal("expected error for empty SearchProviders query")
+	}
+}
+
+func TestSearchProvidersLogicRulesMetadataAndSourceDigests(t *testing.T) {
+	dir := t.TempDir()
+	provPath := filepath.Join(dir, "d.list")
+	writeFile(t, provPath, "payload:\n  - '+.hash.example'\n")
+	cfgPath := filepath.Join(dir, "search.yaml")
+	writeFile(t, cfgPath, `
+mode: rule
+proxy-groups:
+  - name: LB
+    type: load-balance
+    strategy: consistent-hashing
+    proxies: [DIRECT, REJECT]
+rule-providers:
+  d:
+    type: file
+    behavior: domain
+    path: d.list
+  sub-dom:
+    type: inline
+    behavior: domain
+    payload:
+      - '+.sub.example'
+  src-ips:
+    type: inline
+    behavior: ipcidr
+    payload:
+      - 198.51.100.0/24
+sub-rules:
+  child:
+    - RULE-SET,sub-dom,REJECT
+rules:
+  - AND,((RULE-SET,d),(NETWORK,TCP)),LB
+  - SUB-RULE,(RULE-SET,sub-dom),child
+  - RULE-SET,src-ips,DIRECT,src
+  - MATCH,DIRECT
+`)
+	snap := loadSnapshot(t, LoadOptions{ConfigPath: cfgPath, Offline: true})
+
+	digests := snap.SourceDigests()
+	var sawCfg, sawProv bool
+	for _, d := range digests {
+		if d.Path == cfgPath {
+			sawCfg = true
+		}
+		if d.Path == provPath {
+			sawProv = true
+		}
+	}
+	if !sawCfg || !sawProv {
+		t.Fatalf("SourceDigests() = %+v, want both %s and %s", digests, cfgPath, provPath)
+	}
+
+	// Consistent-hashing Final must match Eval for the same host metadata.
+	evalRes, err := snap.Eval(t.Context(), Query{Host: "def.hash.example"})
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	matches, err := snap.SearchProviders(t.Context(), "def.hash.example", "")
+	if err != nil {
+		t.Fatalf("SearchProviders: %v", err)
+	}
+	if len(matches) != 1 || matches[0].Name != "d" || len(matches[0].UsedByRules) != 1 {
+		t.Fatalf("unexpected logic rule SearchProviders: %+v", matches)
+	}
+	ref := matches[0].UsedByRules[0]
+	if ref.Target != "LB" || !ref.RuleMatches || ref.Final != evalRes.FinalOutbound {
+		t.Fatalf("RuleRef = %+v, want Target=LB RuleMatches=true Final=%q", ref, evalRes.FinalOutbound)
+	}
+
+	// SUB-RULE must resolve the matched child rule's adapter rather than the sub-rule name.
+	subMatches, err := snap.SearchProviders(t.Context(), "a.sub.example", "")
+	if err != nil {
+		t.Fatalf("SearchProviders sub-rule: %v", err)
+	}
+	if len(subMatches) != 1 || subMatches[0].Name != "sub-dom" || len(subMatches[0].UsedByRules) != 1 {
+		t.Fatalf("unexpected SUB-RULE SearchProviders: %+v", subMatches)
+	}
+	subRef := subMatches[0].UsedByRules[0]
+	if !subRef.RuleMatches || subRef.Target != "REJECT" || subRef.Final != "REJECT" {
+		t.Fatalf("SUB-RULE RuleRef = %+v, want RuleMatches=true Target=REJECT Final=REJECT", subRef)
+	}
+
+	// A src rule-set matches the provider statically by DstIP probe, while RuleMatches stays false.
+	srcMatches, err := snap.SearchProviders(t.Context(), "", "198.51.100.10")
+	if err != nil {
+		t.Fatalf("SearchProviders src: %v", err)
+	}
+	if len(srcMatches) != 1 || srcMatches[0].Name != "src-ips" || len(srcMatches[0].UsedByRules) != 1 || srcMatches[0].UsedByRules[0].RuleMatches {
+		t.Fatalf("expected static src ref with RuleMatches=false, got %+v", srcMatches)
+	}
+}

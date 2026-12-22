@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/ashi009/mihomo-openwrt/mihomo/config/tools/rulekit"
 	"github.com/spf13/cobra"
 )
 
@@ -39,7 +40,7 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE:          helpAndFail,
 	}
-	cmd.AddCommand(newCheckCmd())
+	cmd.AddCommand(newCheckCmd(), newMCPCmd())
 	return cmd
 }
 
@@ -59,6 +60,18 @@ func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func parseOverrides(rawList []string) ([]rulekit.URLOverride, error) {
+	overrides := make([]rulekit.URLOverride, 0, len(rawList))
+	for _, raw := range rawList {
+		ov, err := rulekit.ParseURLOverride(raw)
+		if err != nil {
+			return nil, err
+		}
+		overrides = append(overrides, ov)
+	}
+	return overrides, nil
 }
 
 func formatTypeCounts(m map[string]int) string {

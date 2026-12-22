@@ -59,13 +59,9 @@ func (c *checkCmd) run(cmd *cobra.Command, _ []string) (retErr error) {
 	if c.maxSamples < 0 {
 		return fmt.Errorf("--max-samples must be >= 0 (got %d)", c.maxSamples)
 	}
-	overrides := make([]rulekit.URLOverride, 0, len(c.overrides))
-	for _, raw := range c.overrides {
-		ov, err := rulekit.ParseURLOverride(raw)
-		if err != nil {
-			return err
-		}
-		overrides = append(overrides, ov)
+	overrides, err := parseOverrides(c.overrides)
+	if err != nil {
+		return err
 	}
 
 	var cases []rulekit.Assertion

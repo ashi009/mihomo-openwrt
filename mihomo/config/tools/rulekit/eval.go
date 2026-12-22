@@ -104,7 +104,7 @@ type CheckReport struct {
 }
 
 type intentCaseSpec struct {
-	Name   string      `yaml:"name,omitempty"`
+	Name   string `yaml:"name,omitempty"`
 	Query  `yaml:",inline"`
 	Expect Expectation `yaml:"expect"`
 }
@@ -400,25 +400,7 @@ func evalLocked(snap *Snapshot, q Query) (Result, error) {
 		res.TargetChain = chain
 		res.FinalOutbound = final
 	default:
-		helper := C.RuleMatchHelper{
-			CheckPassRule: func(adapterName string) bool {
-				adapter, ok := snap.cfg.Proxies[adapterName]
-				if !ok {
-					return false
-				}
-				for hop := 0; hop < maxUnwrapHops && adapter != nil; hop++ {
-					if adapter.Type() == C.PassRule {
-						return true
-					}
-					next := adapter.Unwrap(metadata, false)
-					if next == nil || next == adapter {
-						return false
-					}
-					adapter = next
-				}
-				return false
-			},
-		}
+		helper := newRuleMatchHelper(snap, metadata)
 		for idx, rawRule := range snap.cfg.Rules {
 			rule := unwrapRule(rawRule)
 			if rule == nil {
@@ -529,6 +511,28 @@ func applySelectOverrides(snap *Snapshot, overrides map[string]string) (func(), 
 	}
 	committed = true
 	return restore, nil
+}
+
+func newRuleMatchHelper(snap *Snapshot, metadata *C.Metadata) C.RuleMatchHelper {
+	return C.RuleMatchHelper{
+		CheckPassRule: func(adapterName string) bool {
+			adapter, ok := snap.cfg.Proxies[adapterName]
+			if !ok {
+				return false
+			}
+			for hop := 0; hop < maxUnwrapHops && adapter != nil; hop++ {
+				if adapter.Type() == C.PassRule {
+					return true
+				}
+				next := adapter.Unwrap(metadata, false)
+				if next == nil || next == adapter {
+					return false
+				}
+				adapter = next
+			}
+			return false
+		},
+	}
 }
 
 func unwrapRule(r C.Rule) C.Rule {
