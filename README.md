@@ -39,7 +39,7 @@ Package installation registers and enables the `procd` service without bundling 
 
 ### 2. Configure with Jsonnet
 
-Configuration uses three Jsonnet layers so fields never drift from upstream Go structs and public skeletons stay separate from private subscriptions:
+Configuration uses four Jsonnet layers so fields never drift from upstream Go structs and public skeletons stay separate from private subscriptions:
 
 1. **Generated Schema API ([`mihomo/config/lib/api/`](mihomo/config/lib/api/))**: Generated from Go ASTs (`mihomo`, `sing-tun`, `tailnet`) and verified by `*_schema_test`.
 2. **Declarative Prototypes ([`mihomo/config/lib/mihomo.libsonnet`](mihomo/config/lib/mihomo.libsonnet))**: Typed builders (`Config`, `Policy`, `Group`, `AutoGroup`, `Subscription`, `InlineProvider`, `RuleSet`, `DomainSet`, `IpSet`, `NativeCapture`, `Tailnet`) with intent-layer checks and auto-collected groups/rule-providers.
@@ -83,7 +83,7 @@ To exempt specific outbound sockets on any LAN host (for P2P NAT traversal or di
 mihomo/
 ├── BUILD.bazel      Binary, APK packaging, cross-compile, and release entrypoints
 ├── component/       First-class modules (native lifecycle, Smart group, Tailnet)
-├── config/          Jsonnet schema generator (tools/genapi), lib/, template/
+├── config/          Jsonnet schema generator (tools/genapi), lib/, rules/, template/, tools/rulekit/
 ├── rootfs/          procd init script, firewall script, and sysupgrade conffiles
 └── tests/           Trimming checks and Linux Docker netns integration tests
 patches/             git format-patch queues grouped by upstream dependency
