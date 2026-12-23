@@ -82,8 +82,9 @@ def dependencies(go_mod, previous):
 
 def mihomo_patch_paths(root):
     paths = set()
-    for patch in (root / 'patches' / 'mihomo').glob('*.patch'):
-        paths.update(re.findall(r'^\+\+\+ b/(.+)$', patch.read_text(), re.M))
+    for directory in ('mihomo', 'mihomo-portable'):
+        for patch in (root / 'patches' / directory).glob('*.patch'):
+            paths.update(re.findall(r'^\+\+\+ b/(.+)$', patch.read_text(), re.M))
     return paths
 
 

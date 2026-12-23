@@ -39,10 +39,13 @@ class UpstreamTests(unittest.TestCase):
                'dependencies': {'github.com/metacubex/sing-tun': 'v0.4.21'},
                'native_dependencies': {'tailscale.com': 'v1.102.3'}}
         commits = [commit(1, 'fix: Smart deadlock'), commit(2, 'fix: DNS routing'), commit(3, 'Merge upstream')]
+        patch_paths = u.mihomo_patch_paths(Path(__file__).resolve().parents[1])
+        self.assertIn('main.go', patch_paths)
+        self.assertIn('component/sniffer/dispatcher.go', patch_paths)
         updated, path, report, body, branch = u.render(pin, {'sha': new},
             {'files': [{'filename': 'main.go'}]}, commits,
             'require (\n github.com/metacubex/sing-tun v0.4.29\n)',
-            u.mihomo_patch_paths(Path(__file__).resolve().parents[1]), 'ashi009/mihomo-openwrt')
+            patch_paths, 'ashi009/mihomo-openwrt')
         self.assertEqual(updated['revision'], new)
         self.assertEqual(updated['dependencies']['github.com/metacubex/sing-tun'], 'v0.4.29')
         self.assertEqual(pin['revision'], old)
