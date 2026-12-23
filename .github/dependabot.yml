@@ -1,0 +1,25 @@
+# Go modules are intentionally omitted: go.mod carries a synthetic pseudo-version
+# for the archive_override mihomo source and patched Go deps tracked by upstream.yml.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "bazel"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      bazel-modules:
+        patterns:
+          - "*"
+    ignore:
+      # Carried local patches in patches/rules_go and patches/gazelle; bump deliberately.
+      - dependency-name: "rules_go"
+      - dependency-name: "gazelle"
