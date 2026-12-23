@@ -150,6 +150,8 @@ local DNS = {
   enable: error '\'enable\' is required',
   // C.DNSMode
   'enhanced-mode': null,
+  // bool
+  'fake-ip-disable-mapping': null,
   // []string
   'fake-ip-filter': null,
   // C.FilterMode

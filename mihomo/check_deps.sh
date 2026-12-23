@@ -2,7 +2,7 @@
 set -eu
 bin=${1:?usage: check_deps.sh MIHOMO_BINARY}
 pkgs=$(strings "$bin")
-slim_forbidden='github\.com/metacubex/mipstack|github\.com/metacubex/sevenzip|github\.com/metacubex/jls-tls|github\.com/metacubex/jls-quic-go|github\.com/metacubex/restls-client-go|github\.com/metacubex/amneziawg-go|github\.com/metacubex/wireguard-go|github\.com/metacubex/sing-wireguard|github\.com/metacubex/ssh|github\.com/enfein/mieru|github\.com/metacubex/mihomo/listener/(http|socks|mixed|redir|tproxy|tunnel|tuic|sing_vmess|sing_shadowsocks|shadowsocks|inbound)/'
+slim_forbidden='github\.com/metacubex/mipstack|github\.com/metacubex/naiveproxy-go|github\.com/metacubex/yq|github\.com/metacubex/sevenzip|github\.com/metacubex/jls-tls|github\.com/metacubex/jls-quic-go|github\.com/metacubex/restls-client-go|github\.com/metacubex/amneziawg-go|github\.com/metacubex/wireguard-go|github\.com/metacubex/sing-wireguard|github\.com/metacubex/ssh|github\.com/enfein/mieru|github\.com/metacubex/mihomo/listener/(http|socks|mixed|naive|redir|tproxy|tunnel|tuic|sing_vmess|sing_shadowsocks|shadowsocks|inbound)/'
 printf '%s\n' "$pkgs" | grep -Eq '^tailscale\.com/feature/portmapper\.' || {
     echo "native binary is missing Tailscale port mapping support" >&2
     exit 1

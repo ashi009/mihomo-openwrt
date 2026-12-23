@@ -1,4 +1,4 @@
-From 8326a222bf4568310c4b65ade31eb9803e2eb20b Mon Sep 17 00:00:00 2001
+From eb0c85b6e1971149cefe05e9dad6edbb7a4e8ed0 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 05:48:18 +0800
 Subject: [PATCH] executor: apply and stop the native tailnet backend
@@ -11,7 +11,7 @@ component/tailnet instead of implementing them in the executor.
  1 file changed, 6 insertions(+)
 
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 9eb587b..d0c7514 100644
+index 750af2d..4f13b43 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
 @@ -2,6 +2,7 @@ package executor
@@ -33,7 +33,7 @@ index 9eb587b..d0c7514 100644
  	tunnel.OnSuspend()
  
  	ca.ResetCertificate()
-@@ -532,6 +537,7 @@ func updateIPTables(cfg *config.Config) {
+@@ -533,6 +538,7 @@ func updateIPTables(cfg *config.Config) {
  }
  
  func Shutdown() {

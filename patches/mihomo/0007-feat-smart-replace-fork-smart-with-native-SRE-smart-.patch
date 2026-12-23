@@ -1,4 +1,4 @@
-From 84ad00e167300812f15cd7626247b904bb367642 Mon Sep 17 00:00:00 2001
+From aae99a811c000aa642e4aa858eece06badd86f1b Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 07:47:15 +0800
 Subject: [PATCH] feat(smart): replace fork smart with native SRE smart group
@@ -396,7 +396,7 @@ index 22d6b18..d522214 100644
  var _ SelectAble = (*Selector)(nil)
 +var _ SelectAble = (*Smart)(nil)
 diff --git a/constant/adapters.go b/constant/adapters.go
-index 9b0b70c..dd4e14f 100644
+index 1741b19..b9d6aa1 100644
 --- a/constant/adapters.go
 +++ b/constant/adapters.go
 @@ -30,6 +30,7 @@ const (
@@ -407,7 +407,7 @@ index 9b0b70c..dd4e14f 100644
  
  	Shadowsocks
  	ShadowsocksR
-@@ -168,6 +169,7 @@ type Proxy interface {
+@@ -169,6 +170,7 @@ type Proxy interface {
  	Adapter() ProxyAdapter
  	AliveForTestUrl(url string) bool
  	DelayHistory() []DelayHistory
@@ -415,7 +415,7 @@ index 9b0b70c..dd4e14f 100644
  	ExtraDelayHistories() map[string]ProxyState
  	LastDelayForTestUrl(url string) uint16
  	URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (uint16, error)
-@@ -252,6 +254,8 @@ func (at AdapterType) String() string {
+@@ -255,6 +257,8 @@ func (at AdapterType) String() string {
  		return "URLTest"
  	case LoadBalance:
  		return "LoadBalance"
@@ -425,7 +425,7 @@ index 9b0b70c..dd4e14f 100644
  		return "Unknown"
  	}
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index b66c299..027a71d 100644
+index 14b8623..59b3c23 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
 @@ -92,6 +92,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
@@ -444,7 +444,7 @@ index b66c299..027a71d 100644
  	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders)
  	updateSniffer(cfg.Sniffer)
  	updateHosts(cfg.Hosts)
-@@ -591,7 +593,32 @@ func updateIPTables(cfg *config.Config) {
+@@ -592,7 +594,32 @@ func updateIPTables(cfg *config.Config) {
  	log.Infoln("[IPTABLES] Setting iptables completed")
  }
  
@@ -522,7 +522,7 @@ index f2eda53..40b826a 100644
 +	render.NoContent(w, r)
 +}
 diff --git a/hub/route/groups.go b/hub/route/groups.go
-index 5d5e5b8..faab56e 100644
+index 83ba320..b9d9383 100644
 --- a/hub/route/groups.go
 +++ b/hub/route/groups.go
 @@ -8,6 +8,7 @@ import (
@@ -547,7 +547,7 @@ index 5d5e5b8..faab56e 100644
  	})
  	return r
  }
-@@ -92,3 +95,31 @@ func getGroupDelay(w http.ResponseWriter, r *http.Request) {
+@@ -94,3 +97,31 @@ func getGroupDelay(w http.ResponseWriter, r *http.Request) {
  
  	render.JSON(w, r, dm)
  }

@@ -1,4 +1,4 @@
-From 12e74d09fd28f9732e98b631515ed3029d1eff8c Mon Sep 17 00:00:00 2001
+From 3c506a92d7ed465d6a9410dbfddaeba594e2c6ad Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Mon, 9 Nov 2026 05:48:18 +0800
 Subject: [PATCH] config: load native tailnet settings
@@ -11,7 +11,7 @@ keep validation and backend implementation in component/tailnet.
  1 file changed, 8 insertions(+)
 
 diff --git a/config/config.go b/config/config.go
-index ddf7b0c..cf04c61 100644
+index 94108f9..6505ccc 100644
 --- a/config/config.go
 +++ b/config/config.go
 @@ -3,6 +3,7 @@ package config
@@ -22,7 +22,7 @@ index ddf7b0c..cf04c61 100644
  	"net"
  	"net/netip"
  	"net/url"
-@@ -194,6 +195,7 @@ type TLS struct {
+@@ -195,6 +196,7 @@ type TLS struct {
  
  // Config is mihomo config manager
  type Config struct {
@@ -30,7 +30,7 @@ index ddf7b0c..cf04c61 100644
  	General       *General
  	Controller    *Controller
  	Experimental  *Experimental
-@@ -404,6 +406,7 @@ type RawTLS struct {
+@@ -406,6 +408,7 @@ type RawTLS struct {
  }
  
  type RawConfig struct {
@@ -38,7 +38,7 @@ index ddf7b0c..cf04c61 100644
  	Port                          int                     `yaml:"port" json:"port"`
  	SocksPort                     int                     `yaml:"socks-port" json:"socks-port"`
  	RedirPort                     int                     `yaml:"redir-port" json:"redir-port"`
-@@ -626,6 +629,11 @@ func UnmarshalRawConfig(buf []byte) (*RawConfig, error) {
+@@ -628,6 +631,11 @@ func UnmarshalRawConfig(buf []byte) (*RawConfig, error) {
  
  func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  	config := &Config{}
