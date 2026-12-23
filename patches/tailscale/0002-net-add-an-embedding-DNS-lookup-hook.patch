@@ -1,4 +1,4 @@
-From f68d99508fb8254649f48c8e9500b672318e2e0b Mon Sep 17 00:00:00 2001
+From 678dadb654158117578dc20c68a6dc84099e540d Mon Sep 17 00:00:00 2001
 From: wwqgtxx <wwqgtxx@gmail.com>
 Date: Thu, 10 Dec 2026 17:29:22 +0800
 Subject: [PATCH] net: add an embedding DNS lookup hook
@@ -47,10 +47,10 @@ index a6ef105..3978624 100644
  
  	httpc := opts.HTTPTestClient
 diff --git a/ipn/ipnlocal/local.go b/ipn/ipnlocal/local.go
-index 014611a..2b1d656 100644
+index 2f6e1cd..acf1df6 100644
 --- a/ipn/ipnlocal/local.go
 +++ b/ipn/ipnlocal/local.go
-@@ -3473,6 +3473,7 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
+@@ -3477,6 +3477,7 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
  		Shutdown:             ccShutdown,
  		Bus:                  b.sys.Bus.Get(),
  		StartPaused:          b.shouldPauseControlClientLocked(prefs),
@@ -349,7 +349,7 @@ index f0ed92f..6e839d3 100644
  		ControlKnobs:  sys.ControlKnobs(),
  		HealthTracker: sys.HealthTracker.Get(),
 diff --git a/wgengine/magicsock/magicsock.go b/wgengine/magicsock/magicsock.go
-index edda0be..1712ea0 100644
+index 6cfe8e1..e9dcfa4 100644
 --- a/wgengine/magicsock/magicsock.go
 +++ b/wgengine/magicsock/magicsock.go
 @@ -37,6 +37,7 @@

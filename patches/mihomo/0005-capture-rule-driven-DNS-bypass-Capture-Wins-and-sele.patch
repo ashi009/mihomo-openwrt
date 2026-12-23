@@ -1,4 +1,4 @@
-From cfe5b378071db9e1eed542e32d34eb5916cae93a Mon Sep 17 00:00:00 2001
+From 7b67dd21247359a410367912a4343a821dca4d2f Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 15:54:08 +0800
 Subject: [PATCH] capture: rule-driven DNS bypass, Capture-Wins, and selector
@@ -24,7 +24,7 @@ on dynamic Selector switches.
  create mode 100644 tunnel/dns_bypass_test.go
 
 diff --git a/config/config.go b/config/config.go
-index f24e69c..c98c1f6 100644
+index 87af373..e9d6cf8 100644
 --- a/config/config.go
 +++ b/config/config.go
 @@ -147,6 +147,8 @@ type NTP struct {
@@ -36,7 +36,7 @@ index f24e69c..c98c1f6 100644
  	Enable                bool
  	PreferH3              bool
  	IPv6                  bool
-@@ -732,6 +734,24 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+@@ -734,6 +736,24 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -295,7 +295,7 @@ index 0000000..1bea2c3
 +	wg.Wait()
 +}
 diff --git a/dns/resolver.go b/dns/resolver.go
-index b8742f2..b852176 100644
+index eb3f356..d3af63b 100644
 --- a/dns/resolver.go
 +++ b/dns/resolver.go
 @@ -47,6 +47,8 @@ type Resolver struct {
@@ -326,7 +326,7 @@ index b8742f2..b852176 100644
  	return nil
  }
  
-@@ -481,6 +486,8 @@ type Config struct {
+@@ -488,6 +493,8 @@ type Config struct {
  	FallbackLazyQuery    bool
  	Policy               []Policy
  	ProxyServerPolicy    []Policy
@@ -335,7 +335,7 @@ index b8742f2..b852176 100644
  	CacheAlgorithm       string
  	CacheMaxSize         int
  }
-@@ -595,11 +602,13 @@ func NewResolver(config Config) (rs Resolvers) {
+@@ -602,11 +609,13 @@ func NewResolver(config Config) (rs Resolvers) {
  	}
  
  	r := &Resolver{
@@ -355,7 +355,7 @@ index b8742f2..b852176 100644
  	r.defaultResolver = defaultResolver
  	rs.Resolver = r
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index d178006..b66c299 100644
+index b38498d..14b8623 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
 @@ -41,6 +41,7 @@ import (
@@ -395,7 +395,7 @@ index d178006..b66c299 100644
  		ProxyServer:          c.ProxyServerNameserver,
  		ProxyServerPolicy:    c.ProxyServerPolicy,
  		DirectServer:         c.DirectNameServer,
-@@ -296,6 +312,36 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
+@@ -297,6 +313,36 @@ func updateDNS(c *config.DNS, generalIPv6 bool) error {
  	}
  
  	s := dns.NewService(r, m)

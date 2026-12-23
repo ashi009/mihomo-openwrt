@@ -1,4 +1,4 @@
-From 885ad407b96ee48cbc722a38a87a12031c4a34aa Mon Sep 17 00:00:00 2001
+From aa8e0561ac873d939f98a9932fd380e29c89f687 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 16:26:32 +0800
 Subject: [PATCH] constraints: support GOMIPS and GOMIPS64 platform constraints
@@ -117,10 +117,10 @@ index 0000000..e3e49dd
 +    visibility = ["//visibility:public"],
 +)
 diff --git a/go/private/context.bzl b/go/private/context.bzl
-index 3fb201b..7c8104c 100644
+index 9b709b5..d94d9ee 100644
 --- a/go/private/context.bzl
 +++ b/go/private/context.bzl
-@@ -566,6 +566,8 @@ default_go_config_info = GoConfigInfo(
+@@ -599,6 +599,8 @@ default_go_config_info = GoConfigInfo(
      gc_goopts = [],
      amd64 = None,
      arm = None,
@@ -129,7 +129,7 @@ index 3fb201b..7c8104c 100644
      pgoprofile = None,
      export_stdlib = False,
  )
-@@ -713,6 +715,14 @@ def go_context(
+@@ -747,6 +749,14 @@ def go_context(
      if mode.arm:
          env["GOARM"] = mode.arm
  
@@ -144,7 +144,7 @@ index 3fb201b..7c8104c 100644
      if cgo_context_info:
          env.update(cgo_context_info.env)
          cgo_tools = cgo_context_info.cgo_tools
-@@ -1110,6 +1120,8 @@ def _go_config_impl(ctx):
+@@ -1143,6 +1153,8 @@ def _go_config_impl(ctx):
          gc_goopts = ctx.attr.gc_goopts[BuildSettingInfo].value,
          amd64 = ctx.attr.amd64,
          arm = ctx.attr.arm,
@@ -153,7 +153,7 @@ index 3fb201b..7c8104c 100644
          pgoprofile = pgoprofile,
          export_stdlib = ctx.attr.export_stdlib[BuildSettingInfo].value,
      )
-@@ -1164,6 +1176,8 @@ go_config = rule(
+@@ -1197,6 +1209,8 @@ go_config = rule(
          ),
          "amd64": attr.string(),
          "arm": attr.string(),

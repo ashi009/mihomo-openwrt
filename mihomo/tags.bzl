@@ -2,6 +2,7 @@
 
 MIHOMO_TAGS = [
     "no_easytier",
+    "no_naive",
     "no_zerotier",
 ]
 
