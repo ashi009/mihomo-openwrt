@@ -42,7 +42,74 @@ jobs:
             @com_github_metacubex_mihomo//dns:dns_test \
             @com_github_metacubex_mihomo//tunnel:tunnel_test \
             @com_tailscale//net/dnscache:dnscache_test && \
-          bazel build --config=release //mihomo:apks
+          bazel build --config=release //mihomo:apks //mihomo:_bin_arm64 //mihomo:_bin_mipsel
+      - name: Report binary and APK sizes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          targets = [
+              ("aarch64_cortex-a53", "//mihomo:_bin_arm64"),
+              ("mipsel_24kc", "//mihomo:_bin_mipsel"),
+          ]
+
+          def fmt_bytes(n):
+              return f"{n / (1024 * 1024):.2f} MiB ({n:,} B)"
+
+          def fmt_delta(cur, prev):
+              diff = cur - prev
+              sign = "+" if diff >= 0 else "-"
+              return f"{sign}{abs(diff) / 1024:.1f} KiB ({diff:+,} B)"
+
+          latest_tag = None
+          prev_sizes = {}
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          if repo:
+              try:
+                  raw = subprocess.check_output(
+                      ["gh", "api", f"repos/{repo}/releases/latest"],
+                      text=True,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  release = json.loads(raw)
+                  latest_tag = release.get("tag_name")
+                  for asset in release.get("assets", []):
+                      prev_sizes[asset["name"]] = asset["size"]
+              except Exception:
+                  pass
+
+          delta_hdr = f"Delta vs `{latest_tag}`" if latest_tag else "Delta"
+          lines = [
+              "### Binary & APK sizes",
+              "",
+              f"| Target | Binary (uncompressed) | APK | {delta_hdr} |",
+              "| --- | ---: | ---: | ---: |",
+          ]
+          for arch, label in targets:
+              files = subprocess.check_output(
+                  ["bazel", "cquery", "--config=release", "--output=files", label],
+                  text=True,
+                  stderr=subprocess.DEVNULL,
+              ).strip().splitlines()
+              if len(files) != 1:
+                  raise RuntimeError(f"Expected 1 file for {label}, got {files!r}")
+              bin_size = Path(files[0]).stat().st_size
+              apk_name = f"mihomo-native-{arch}.apk"
+              apk_size = Path("bazel-bin/mihomo/apks", apk_name).stat().st_size
+              prev = prev_sizes.get(apk_name)
+              delta = fmt_delta(apk_size, prev) if prev is not None else "—"
+              lines.append(f"| `{arch}` | {fmt_bytes(bin_size)} | {fmt_bytes(apk_size)} | {delta} |")
+
+          report = "\n".join(lines) + "\n"
+          print(report, end="")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a") as f:
+                  f.write(report)
+          PY
       - name: Upload PR APK artifacts
         if: github.event_name != 'push'
         uses: actions/upload-artifact@v7

@@ -95,6 +95,12 @@ platform_transition_filegroup(
 )
 
 platform_transition_filegroup(
+    name = "_bin_mipsel",
+    srcs = [":mihomo"],
+    target_platform = "//tools/platforms:linux_mipsel",
+)
+
+platform_transition_filegroup(
     name = "apk_arm64",
     srcs = [":apk"],
     target_compatible_with = ["@platforms//os:linux"],
