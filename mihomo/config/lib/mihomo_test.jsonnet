@@ -67,6 +67,10 @@ local cases = {
     assert !std.objectHas(flclash.tun, 'capture-policy') : 'FlClash must not include capture-policy';
     assert std.set(std.objectFields(native['rule-providers'])) == std.set(['cn', 'cn-ip']) : 'expected auto-collected rule-providers';
     assert native.tun['route-exclude-address-set'] == ['cn-ip'] : 'expected route-exclude-address-set from policy.routeExcludeSets';
+    assert !std.objectHas(native, 'tcp-concurrent') && !std.objectHas(flclash, 'tcp-concurrent') : 'tcp-concurrent should stay at Mihomo default';
+    assert native.ipv6 == false : 'expected ipv6 false by default on Native';
+    assert native.dns.ipv6 == false : 'expected dns.ipv6 false by default on Native';
+    assert !std.objectHas(flclash, 'ipv6') : 'FlClash should not override top-level ipv6';
     assert native.rules == [
       'DOMAIN-SUFFIX,ts.net,DIRECT',
       'DOMAIN,api.example.com,DIRECT',

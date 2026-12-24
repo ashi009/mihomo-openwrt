@@ -364,6 +364,7 @@ local NativeCapture = {
   capturePorts: [22, 80, 443, 8080, 8443],
   dnsPort: 1053,
   logLevel: 'warning',
+  ipv6: false,
   bypassDscp: [4],
 
   local capturePolicy = configApi.CapturePolicy {
@@ -387,6 +388,7 @@ local NativeCapture = {
 
   mihomo_:: configApi.Config {
     'log-level': vars.logLevel,
+    ipv6: vars.ipv6,
     'unified-delay': true,
     'external-ui': if vars.dashboard then 'ui' else null,
     'external-ui-url': if vars.dashboard then vars.dashboardUrl else null,
@@ -414,7 +416,7 @@ local NativeCapture = {
     dns: configApi.DNS {
       enable: true,
       listen: '0.0.0.0:' + vars.dnsPort,
-      ipv6: false,
+      ipv6: vars.ipv6,
       'direct-nameserver': ['127.0.0.1:53'],
       'enhanced-mode': 'redir-host',
     },

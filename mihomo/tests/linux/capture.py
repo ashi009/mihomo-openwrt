@@ -254,11 +254,13 @@ def check_dns_capture():
     ai, download = '198.51.100.5', '198.51.100.6'
     check('unseen IP uses port fallback',ai,9443,expected='echo')
     check('unseen download IP uses port fallback',download,80)
+    check('uncaptured CN IP bypasses TCP','198.51.100.3',80,expected='echo')
+    check('uncaptured CN IP exempts rejected UDP','198.51.100.3',8080,True,'echo')
     resolve('ai.test',ai)
     resolve('download.test',download)
     resolve('cn-ip.test','198.51.100.3')
-    check('CN IP overrides learned capture','198.51.100.3',80,expected='echo')
-    check('CN IP alone cannot exempt rejected UDP','198.51.100.3',8080,True,'refused')
+    check('learned capture overrides CN IP on TCP','198.51.100.3',80)
+    check('learned capture overrides CN IP on rejected UDP','198.51.100.3',8080,True,'refused')
     check('DNS bypass exempts rejected UDP',download,8080,True,'echo')
     direct_udp = sp.Popen(['ip','netns','exec','client','python3',__file__,'flow',download,'8080','1','-'],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
     try:
@@ -278,6 +280,8 @@ def check_dns_capture():
         resolve('ai.test',ai)
         time.sleep(5)
         check('expired domain reverts to port fallback',download,80)
+        check('expired capture restores CN IP TCP bypass','198.51.100.3',80,expected='echo')
+        check('expired capture restores CN IP UDP bypass','198.51.100.3',8080,True,'echo')
         direct_udp.stdin.write('probe\n');direct_udp.stdin.flush();assert direct_udp.stdout.readline().strip()=='echo'
         print('PASS established direct UDP survives DNS bypass expiry', flush=True)
         check('expired domain rejects new UDP on rejected port', download, 8080, True, 'refused')
@@ -420,7 +424,9 @@ try:
 
     def check_guard(stage):
         assert iface.read_text() == device_index
-        check('UDP rejection during '+stage,'198.51.100.3',8080,True,'refused')
+        check('foreign UDP rejection during '+stage,'198.51.100.2',8080,True,'refused')
+        check('captured UDP rejection during '+stage,dest,8080,True,'refused')
+        check('uncaptured CN UDP bypass during '+stage,'198.51.100.3',8080,True,'echo')
         assert dest in run('nft','list','set','inet','mihomo','dns4_capture')
         for udp in [False, True]:
             check(stage, dest, 9443, udp)

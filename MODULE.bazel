@@ -115,6 +115,7 @@ go_deps.archive_override(
         "//patches:mihomo/0006-build-slim-add-slim_-replacements-and-gazelle-exclud.patch",
         "//patches:mihomo/0007-feat-smart-replace-fork-smart-with-native-SRE-smart-.patch",
         "//patches:mihomo/0008-hub-serve-controller-TLS-with-tailnet-ACME-certifica.patch",
+        "//patches:mihomo/0009-dns-observe-background-stale-cache-refreshes.patch",
     ],
     path = "github.com/metacubex/mihomo",
     sha256 = "37989c884a63c24c296b3c456520ff7d0dc90a20704e3a9894ba092079dd9761",
@@ -129,6 +130,7 @@ go_deps.module_override(
         "//patches:sing-tun/0003-tun-retain-the-OpenWrt-capture-guard-across-service-.patch",
         "//patches:sing-tun/0004-tun-add-native-capture-policy-DNS-sets-and-slim-MIPS.patch",
         "//patches:sing-tun/0005-tun-support-DSCP-bypass-in-capture-policy.patch",
+        "//patches:sing-tun/0006-tun-prioritize-dns4_capture-over-route-exclude-addre.patch",
     ],
     path = "github.com/metacubex/sing-tun",
 )
