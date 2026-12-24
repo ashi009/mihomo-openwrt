@@ -244,6 +244,7 @@ def check_cn():
     check('non-CN still captured','198.51.100.2',80)
     check('fake IP wins over provider overlap','28.1.1.1',18081)
     check('fake UDP wins over provider overlap','28.1.1.1',18081,True)
+    check('fake UDP on rejected port wins over provider overlap','28.1.1.1',8080,True,'refused')
 def check_dns_capture():
     def resolve(name, addr):
         assert ns('client','python3',__file__,'dns','10.66.0.1','udp','53',name,addr).strip() == 'dns ok'
@@ -415,6 +416,7 @@ try:
     # Keep the client's address across the crash, cleanup, fw4 reload and
     # respawn. Count packets at the target even if no reply reaches the client.
     dest = '198.51.100.5'
+    update_bypass(['198.51.100.3/32','198.51.100.5/32','8.8.8.8/32','28.1.1.1/32'])
     assert ns('client','python3',__file__,'dns','10.66.0.1','udp','53','restart.test',dest).strip() == 'dns ok'
     ns('target','nft','add','table','inet','witness')
     ns('target','nft','add','chain','inet','witness','ingress','{ type filter hook prerouting priority raw; }')
