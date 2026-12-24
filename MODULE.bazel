@@ -107,6 +107,7 @@ go_deps.archive_override(
     patches = [
         "//patches:mihomo-portable/0001-dns-collect-address-answers-with-their-effective-TTL.patch",
         "//patches:mihomo-portable/0002-sniffer-sniff-overlapping-redir-host-mappings.patch",
+        "//patches:mihomo-portable/0003-dialer-stagger-multi-IP-attempts-RFC-8305-inspired.patch",
         "//patches:mihomo/0001-config-load-native-tailnet-settings.patch",
         "//patches:mihomo/0002-executor-apply-and-stop-the-native-tailnet-backend.patch",
         "//patches:mihomo/0003-listener-pass-the-scoped-capture-policy-to-sing-tun.patch",

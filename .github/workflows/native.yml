@@ -39,6 +39,7 @@ jobs:
           bazel test --config=race \
             //mihomo/component/smart:smart_test \
             //mihomo/config/tools/rulekit/... \
+            @com_github_metacubex_mihomo//component/dialer:dialer_test \
             @com_github_metacubex_mihomo//dns:dns_test \
             @com_github_metacubex_mihomo//tunnel:tunnel_test \
             @com_tailscale//net/dnscache:dnscache_test && \
