@@ -1,0 +1,343 @@
+From 9cd91bb1735067c2b7b30a34193ab40d053e51a6 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:00:09 +0800
+Subject: [PATCH] dialer: stagger multi-IP attempts per RFC 8305
+
+Replace sequential multi-IP dialing with RFC 8305 250ms staggered attempts so healthy hosts open only one socket while blackholed first IPs fall back quickly instead of stalling for DefaultTCPTimeout (5s). Fast errors advance immediately, losing connections are closed, and in-flight attempts are canceled on return.
+---
+ component/dialer/dialer.go      | 108 +++++++++++++++++-
+ component/dialer/dialer_test.go | 193 ++++++++++++++++++++++++++++++++
+ 2 files changed, 295 insertions(+), 6 deletions(-)
+ create mode 100644 component/dialer/dialer_test.go
+
+diff --git a/component/dialer/dialer.go b/component/dialer/dialer.go
+index 6a05c8b..03c8321 100644
+--- a/component/dialer/dialer.go
++++ b/component/dialer/dialer.go
+@@ -23,6 +23,7 @@ const (
+ 	DefaultUDPTimeout = DefaultTCPTimeout
+ 
+ 	dualStackFallbackTimeout = 300 * time.Millisecond
++	serialStaggerDelay       = 250 * time.Millisecond
+ )
+ 
+ var (
+@@ -356,18 +357,113 @@ func parallelDialContext(ctx context.Context, network string, ips []netip.Addr,
+ }
+ 
+ func serialDialContext(ctx context.Context, network string, ips []netip.Addr, port string, opt option) (net.Conn, error) {
++	return staggeredDialContext(ctx, network, ips, port, opt, serialStaggerDelay)
++}
++
++func staggeredDialContext(ctx context.Context, network string, ips []netip.Addr, port string, opt option, staggerDelay time.Duration) (net.Conn, error) {
+ 	if len(ips) == 0 {
+ 		return nil, ErrorNoIpAddress
+ 	}
+-	var errs []error
+-	for _, ip := range ips {
+-		if conn, err := dialContext(ctx, network, ip, port, opt); err == nil {
+-			return conn, nil
++	if len(ips) == 1 {
++		return dialContext(ctx, network, ips[0], port, opt)
++	}
++
++	dialCtx, cancel := context.WithCancel(ctx)
++	defer cancel()
++
++	results := make(chan dialResult)
++	returned := make(chan struct{})
++	defer close(returned)
++
++	launch := func(ip netip.Addr) {
++		go func() {
++			conn, err := dialContext(dialCtx, network, ip, port, opt)
++			result := dialResult{isPrimary: true, ip: ip, Conn: conn, error: err}
++			select {
++			case results <- result:
++			case <-returned:
++				if conn != nil && err == nil {
++					_ = conn.Close()
++				}
++			}
++		}()
++	}
++
++	var timer *time.Timer
++	var timerC <-chan time.Time
++	defer func() {
++		if timer != nil {
++			timer.Stop()
++		}
++	}()
++	armTimer := func() {
++		if timer == nil {
++			timer = time.NewTimer(staggerDelay)
+ 		} else {
+-			errs = append(errs, err)
++			if !timer.Stop() {
++				select {
++				case <-timer.C:
++				default:
++				}
++			}
++			timer.Reset(staggerDelay)
+ 		}
++		timerC = timer.C
+ 	}
+-	return nil, errors.Join(errs...)
++
++	nextIdx := 0
++	inFlight := 0
++	var errs []error
++
++	launch(ips[nextIdx])
++	nextIdx++
++	inFlight++
++	armTimer()
++
++	for inFlight > 0 {
++		select {
++		case res := <-results:
++			inFlight--
++			if res.error == nil {
++				return res.Conn, nil
++			}
++			errs = append(errs, res.error)
++			if nextIdx < len(ips) {
++				launch(ips[nextIdx])
++				nextIdx++
++				inFlight++
++				if nextIdx < len(ips) {
++					armTimer()
++				} else if timer != nil {
++					timer.Stop()
++					timerC = nil
++				}
++			}
++		case <-timerC:
++			if nextIdx < len(ips) {
++				launch(ips[nextIdx])
++				nextIdx++
++				inFlight++
++				if nextIdx < len(ips) {
++					armTimer()
++				} else {
++					timerC = nil
++				}
++			} else {
++				timerC = nil
++			}
++		case <-ctx.Done():
++			if len(errs) > 0 {
++				return nil, errors.Join(append(errs, ctx.Err())...)
++			}
++			return nil, ctx.Err()
++		}
++	}
++
++	if len(errs) > 0 {
++		return nil, errors.Join(errs...)
++	}
++	return nil, os.ErrDeadlineExceeded
+ }
+ 
+ type dialResult struct {
+diff --git a/component/dialer/dialer_test.go b/component/dialer/dialer_test.go
+new file mode 100644
+index 0000000..e193f4f
+--- /dev/null
++++ b/component/dialer/dialer_test.go
+@@ -0,0 +1,193 @@
++package dialer
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++type mockConn struct {
++	net.Conn
++	addr     string
++	closed   atomic.Bool
++	once     sync.Once
++	closedCh chan struct{}
++}
++
++func newMockConn(addr string) *mockConn {
++	return &mockConn{
++		addr:     addr,
++		closedCh: make(chan struct{}),
++	}
++}
++
++func (c *mockConn) Close() error {
++	c.closed.Store(true)
++	c.once.Do(func() {
++		close(c.closedCh)
++	})
++	return nil
++}
++
++func TestStaggeredDialFastFirstDoesNotDialSecond(t *testing.T) {
++	ip1 := netip.MustParseAddr("198.51.100.1")
++	ip2 := netip.MustParseAddr("198.51.100.2")
++
++	var mu sync.Mutex
++	var dialed []string
++	conn1 := newMockConn("198.51.100.1:443")
++
++	opt := applyOptions(WithNetDialer(NetDialerFunc(func(_ context.Context, _, addr string) (net.Conn, error) {
++		mu.Lock()
++		dialed = append(dialed, addr)
++		mu.Unlock()
++		if addr == "198.51.100.1:443" {
++			return conn1, nil
++		}
++		return nil, errors.New("unexpected dial to second IP")
++	})))
++
++	conn, err := staggeredDialContext(context.Background(), "tcp4", []netip.Addr{ip1, ip2}, "443", opt, 50*time.Millisecond)
++	if err != nil {
++		t.Fatalf("staggeredDialContext: %v", err)
++	}
++	if conn != conn1 {
++		t.Fatalf("got conn %v, want %v", conn, conn1)
++	}
++	mu.Lock()
++	defer mu.Unlock()
++	if len(dialed) != 1 || dialed[0] != "198.51.100.1:443" {
++		t.Fatalf("dialed = %v, want [198.51.100.1:443]", dialed)
++	}
++}
++
++func TestStaggeredDialBlackholeFirstFallsBackToSecond(t *testing.T) {
++	ip1 := netip.MustParseAddr("198.51.100.1")
++	ip2 := netip.MustParseAddr("198.51.100.2")
++
++	firstCanceled := make(chan struct{})
++	conn2 := newMockConn("198.51.100.2:443")
++
++	opt := applyOptions(WithNetDialer(NetDialerFunc(func(ctx context.Context, _, addr string) (net.Conn, error) {
++		if addr == "198.51.100.1:443" {
++			<-ctx.Done()
++			close(firstCanceled)
++			return nil, ctx.Err()
++		}
++		return conn2, nil
++	})))
++
++	start := time.Now()
++	conn, err := staggeredDialContext(context.Background(), "tcp4", []netip.Addr{ip1, ip2}, "443", opt, 30*time.Millisecond)
++	elapsed := time.Since(start)
++	if err != nil {
++		t.Fatalf("staggeredDialContext: %v", err)
++	}
++	if conn != conn2 {
++		t.Fatalf("got conn %v, want %v", conn, conn2)
++	}
++	if elapsed >= 300*time.Millisecond {
++		t.Fatalf("fallback took too long: %v", elapsed)
++	}
++	select {
++	case <-firstCanceled:
++	case <-time.After(time.Second):
++		t.Fatal("first dial context was not canceled promptly")
++	}
++}
++
++func TestStaggeredDialFastErrorAdvancesImmediately(t *testing.T) {
++	ip1 := netip.MustParseAddr("198.51.100.1")
++	ip2 := netip.MustParseAddr("198.51.100.2")
++
++	conn2 := newMockConn("198.51.100.2:443")
++
++	opt := applyOptions(WithNetDialer(NetDialerFunc(func(_ context.Context, _, addr string) (net.Conn, error) {
++		if addr == "198.51.100.1:443" {
++			return nil, errors.New("connection refused")
++		}
++		return conn2, nil
++	})))
++
++	start := time.Now()
++	conn, err := staggeredDialContext(context.Background(), "tcp4", []netip.Addr{ip1, ip2}, "443", opt, 5*time.Second)
++	elapsed := time.Since(start)
++	if err != nil {
++		t.Fatalf("staggeredDialContext: %v", err)
++	}
++	if conn != conn2 {
++		t.Fatalf("got conn %v, want %v", conn, conn2)
++	}
++	if elapsed >= 200*time.Millisecond {
++		t.Fatalf("expected immediate advance after fast error, took %v", elapsed)
++	}
++}
++
++func TestStaggeredDialAllFailReturnsJoinedErrors(t *testing.T) {
++	ip1 := netip.MustParseAddr("198.51.100.1")
++	ip2 := netip.MustParseAddr("198.51.100.2")
++	err1 := errors.New("dial err 1")
++	err2 := errors.New("dial err 2")
++
++	opt := applyOptions(WithNetDialer(NetDialerFunc(func(_ context.Context, _, addr string) (net.Conn, error) {
++		if addr == "198.51.100.1:443" {
++			return nil, err1
++		}
++		return nil, err2
++	})))
++
++	conn, err := staggeredDialContext(context.Background(), "tcp4", []netip.Addr{ip1, ip2}, "443", opt, 30*time.Millisecond)
++	if conn != nil {
++		t.Fatalf("expected nil conn, got %v", conn)
++	}
++	if !errors.Is(err, err1) || !errors.Is(err, err2) {
++		t.Fatalf("expected joined errors containing err1 and err2, got %v", err)
++	}
++}
++
++func TestStaggeredDialClosesLosingConn(t *testing.T) {
++	ip1 := netip.MustParseAddr("198.51.100.1")
++	ip2 := netip.MustParseAddr("198.51.100.2")
++
++	secondStarted := make(chan struct{})
++	conn1 := newMockConn("198.51.100.1:443")
++	conn2 := newMockConn("198.51.100.2:443")
++
++	opt := applyOptions(WithNetDialer(NetDialerFunc(func(_ context.Context, _, addr string) (net.Conn, error) {
++		if addr == "198.51.100.1:443" {
++			<-secondStarted
++			return conn1, nil
++		}
++		close(secondStarted)
++		return conn2, nil
++	})))
++
++	winner, err := staggeredDialContext(context.Background(), "tcp4", []netip.Addr{ip1, ip2}, "443", opt, 20*time.Millisecond)
++	if err != nil {
++		t.Fatalf("staggeredDialContext: %v", err)
++	}
++
++	var loser *mockConn
++	switch winner {
++	case conn1:
++		loser = conn2
++	case conn2:
++		loser = conn1
++	default:
++		t.Fatalf("unexpected winner conn %v", winner)
++	}
++
++	if winner.(*mockConn).closed.Load() {
++		t.Fatal("winning conn should remain open")
++	}
++	select {
++	case <-loser.closedCh:
++	case <-time.After(2 * time.Second):
++		t.Fatal("losing conn was not closed")
++	}
++}
