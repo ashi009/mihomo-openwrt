@@ -1,4 +1,4 @@
-From 35349dc3b712dfbc13fb14b049225569b71cf492 Mon Sep 17 00:00:00 2001
+From b80e81ae2a115f59e69f5364abf4182e771ff2de Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 17:59:44 +0800
 Subject: [PATCH] dns: observe background stale-cache refreshes
@@ -7,13 +7,13 @@ Use a request-scoped refreshObserver gated behind ServeMsg returning so stale-ca
 ---
  common/lru/lrucache.go   |   4 +-
  dns/capture.go           |   2 +
- dns/capture_test.go      | 603 +++++++++++++++++++++++++++++++++++++++
- dns/middleware.go        |  63 ++--
+ dns/capture_test.go      | 724 +++++++++++++++++++++++++++++++++++++++
+ dns/middleware.go        |  61 ++--
  dns/resolver.go          |  22 +-
- dns/server.go            |   6 +
- dns/service.go           |  66 ++++-
+ dns/server.go            |  26 +-
+ dns/service.go           |  92 ++++-
  hub/executor/executor.go |   4 +
- 8 files changed, 730 insertions(+), 40 deletions(-)
+ 8 files changed, 893 insertions(+), 42 deletions(-)
 
 diff --git a/common/lru/lrucache.go b/common/lru/lrucache.go
 index 4afe8e0..e03c3b5 100644
@@ -44,7 +44,7 @@ index c91af3c..7a173a7 100644
  	s.onIPv4 = func(host string, ttls map[netip.Addr]uint32) error {
  		routable := ttls
 diff --git a/dns/capture_test.go b/dns/capture_test.go
-index 1bea2c3..76a64d3 100644
+index 1bea2c3..d67c378 100644
 --- a/dns/capture_test.go
 +++ b/dns/capture_test.go
 @@ -1,10 +1,20 @@
@@ -68,7 +68,7 @@ index 1bea2c3..76a64d3 100644
  )
  
  func TestCapturePublisherCaptureWins(t *testing.T) {
-@@ -112,3 +122,596 @@ func TestCapturePublisherConcurrentRace(t *testing.T) {
+@@ -112,3 +122,717 @@ func TestCapturePublisherConcurrentRace(t *testing.T) {
  	}
  	wg.Wait()
  }
@@ -537,7 +537,7 @@ index 1bea2c3..76a64d3 100644
 +		}
 +
 +		install("old", r, oldMapper)
-+		if _, err := server.service.ServeMsg(context.Background(), q); err != nil {
++		if _, err := server.currentService().ServeMsg(context.Background(), q); err != nil {
 +			t.Fatal(err)
 +		}
 +		if got := <-decisions; got != "old DIRECT/1" {
@@ -551,7 +551,7 @@ index 1bea2c3..76a64d3 100644
 +			resp: func(m *D.Msg) *D.Msg { return makeAReply(m, ip, 120) },
 +		})
 +		install("new", nextResolver, nextMapper)
-+		if _, err := server.service.ServeMsg(context.Background(), new(D.Msg).SetQuestion("proxy.test.", D.TypeA)); err != nil {
++		if _, err := server.currentService().ServeMsg(context.Background(), new(D.Msg).SetQuestion("proxy.test.", D.TypeA)); err != nil {
 +			t.Fatal(err)
 +		}
 +		if got := <-decisions; got != "new CAPTURE/120" {
@@ -569,52 +569,56 @@ index 1bea2c3..76a64d3 100644
 +}
 +
 +func TestServiceStaleRefreshHostsAliasMapping(t *testing.T) {
-+	oldHosts := R.DefaultHosts
-+	defer func() { R.DefaultHosts = oldHosts }()
-+	R.DefaultHosts = R.NewHosts(trie.New[R.HostValue]())
-+	if err := R.DefaultHosts.Insert("alias.test", R.HostValue{IsDomain: true, Domain: "target.test"}); err != nil {
-+		t.Fatal(err)
-+	}
-+
-+	ip := netip.MustParseAddr("198.51.100.21")
-+	targetReq := new(D.Msg).SetQuestion("target.test.", D.TypeA)
-+	gate := make(chan struct{})
-+	r := NewResolverFromClient(staticDNSClient{
-+		addr: "mock",
-+		resp: func(m *D.Msg) *D.Msg {
-+			<-gate
-+			return makeAReply(m, ip, 60)
-+		},
-+	})
-+	r.cache.SetWithExpire(targetReq.Question[0].String(), makeAReply(targetReq, ip, 30), time.Now().Add(-time.Second))
-+
-+	mapper := NewEnhancer(EnhancerConfig{EnhancedMode: C.DNSMapping, UseHosts: true})
-+	svc := NewService(Resolvers{Resolver: r}, mapper)
-+	notify := make(chan refreshObs, 4)
-+	svc.SetCaptureIPv4(func(h string, ttls map[netip.Addr]uint32) error {
-+		notify <- refreshObs{host: h, ip: ip, ttl: ttls[ip]}
-+		return nil
-+	})
-+
-+	serve := func() {
-+		if _, err := svc.ServeMsg(context.Background(), new(D.Msg).SetQuestion("alias.test.", D.TypeA)); err != nil {
++	synctest.Test(t, func(t *testing.T) {
++		oldHosts := R.DefaultHosts
++		defer func() { R.DefaultHosts = oldHosts }()
++		R.DefaultHosts = R.NewHosts(trie.New[R.HostValue]())
++		if err := R.DefaultHosts.Insert("alias.test", R.HostValue{IsDomain: true, Domain: "target.test"}); err != nil {
 +			t.Fatal(err)
 +		}
-+	}
-+	check := func(when string) {
-+		_ = waitObs(t, notify)
-+		h, exp, ok := mapper.mapping.GetWithExpire(ip)
-+		if !ok || h != "alias.test" || time.Until(exp) > 10*time.Second {
-+			t.Fatalf("%s: mapping(%s) = (%q, %v, %t), want (alias.test, <=10s, true)", when, ip, h, time.Until(exp), ok)
-+		}
-+	}
 +
-+	serve()
-+	check("stale")
-+	close(gate)
-+	check("refreshed")
-+	serve()
-+	check("warm")
++		ip := netip.MustParseAddr("198.51.100.21")
++		targetReq := new(D.Msg).SetQuestion("target.test.", D.TypeA)
++		gate := make(chan struct{})
++		r := NewResolverFromClient(staticDNSClient{
++			addr: "mock",
++			resp: func(m *D.Msg) *D.Msg {
++				<-gate
++				return makeAReply(m, ip, 60)
++			},
++		})
++		r.cache.SetWithExpire(targetReq.Question[0].String(), makeAReply(targetReq, ip, 30), time.Now().Add(-time.Second))
++
++		mapper := NewEnhancer(EnhancerConfig{EnhancedMode: C.DNSMapping, UseHosts: true})
++		svc := NewService(Resolvers{Resolver: r}, mapper)
++		notify := make(chan refreshObs, 4)
++		svc.SetCaptureIPv4(func(h string, ttls map[netip.Addr]uint32) error {
++			notify <- refreshObs{host: h, ip: ip, ttl: ttls[ip]}
++			return nil
++		})
++
++		serve := func() {
++			if _, err := svc.ServeMsg(context.Background(), new(D.Msg).SetQuestion("alias.test.", D.TypeA)); err != nil {
++				t.Fatal(err)
++			}
++		}
++		check := func(when string, wantTTL time.Duration) {
++			_ = <-notify
++			h, exp, ok := mapper.mapping.GetWithExpire(ip)
++			if !ok || h != "alias.test" || time.Until(exp) != wantTTL {
++				t.Fatalf("%s: mapping(%s) = (%q, %v, %t), want (alias.test, %v, true)", when, ip, h, time.Until(exp), ok, wantTTL)
++			}
++		}
++
++		serve()
++		check("stale", time.Second)
++		close(gate)
++		synctest.Wait()
++		check("refreshed", 10*time.Second)
++		time.Sleep(2 * time.Second)
++		serve()
++		check("warm", 10*time.Second)
++	})
 +}
 +
 +func TestServiceStaleRefreshWaitsForServeMsg(t *testing.T) {
@@ -665,18 +669,132 @@ index 1bea2c3..76a64d3 100644
 +		}
 +	})
 +}
++
++type nopDNSWriter struct{ D.ResponseWriter }
++
++func (nopDNSWriter) WriteMsg(*D.Msg) error { return nil }
++
++func TestServiceForegroundPublishBlockedAfterClose(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		ip := netip.MustParseAddr("198.51.100.24")
++		q := new(D.Msg).SetQuestion("cold.test.", D.TypeA)
++		started := make(chan struct{})
++		release := make(chan struct{})
++		r := NewResolverFromClient(staticDNSClient{
++			addr: "mock",
++			resp: func(m *D.Msg) *D.Msg {
++				close(started)
++				<-release
++				return makeAReply(m, ip, 60)
++			},
++		})
++		mapper := NewEnhancer(EnhancerConfig{EnhancedMode: C.DNSMapping})
++		svc := NewService(r, mapper)
++		called := make(chan struct{}, 1)
++		svc.SetCaptureIPv4(func(string, map[netip.Addr]uint32) error {
++			called <- struct{}{}
++			return nil
++		})
++
++		done := make(chan error, 1)
++		go func() {
++			_, err := svc.ServeMsg(context.Background(), q)
++			done <- err
++		}()
++		<-started
++		svc.Close()
++		close(release)
++		if err := <-done; err != nil {
++			t.Fatal(err)
++		}
++		synctest.Wait()
++		if len(called) != 0 || mapper.mapping.Exist(ip) {
++			t.Fatalf("closed service published foreground answer: called=%d mapped=%t", len(called), mapper.mapping.Exist(ip))
++		}
++	})
++}
++
++func TestServiceHostsAliasNoTargetLeakDuringPatchFrom(t *testing.T) {
++	oldHosts := R.DefaultHosts
++	defer func() { R.DefaultHosts = oldHosts }()
++	R.DefaultHosts = R.NewHosts(trie.New[R.HostValue]())
++	if err := R.DefaultHosts.Insert("alias.test", R.HostValue{IsDomain: true, Domain: "target.test"}); err != nil {
++		t.Fatal(err)
++	}
++	ip := netip.MustParseAddr("198.51.100.25")
++	cfg := EnhancerConfig{EnhancedMode: C.DNSMapping, UseHosts: true}
++	mapper := NewEnhancer(cfg)
++	r := NewResolverFromClient(staticDNSClient{
++		addr: "mock",
++		resp: func(m *D.Msg) *D.Msg { return makeAReply(m, ip, 60) },
++	})
++	svc := NewService(r, mapper)
++	serve := func() error {
++		_, err := svc.ServeMsg(context.Background(), new(D.Msg).SetQuestion("alias.test.", D.TypeA))
++		return err
++	}
++	if err := serve(); err != nil {
++		t.Fatal(err)
++	}
++	if h, _ := mapper.FindHostByIP(ip); h != "alias.test" {
++		t.Fatalf("initial mapping = %q, want alias.test", h)
++	}
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		for range 2000 {
++			if err := serve(); err != nil {
++				t.Error(err)
++				return
++			}
++		}
++	}()
++	next := NewEnhancer(cfg)
++	for {
++		select {
++		case <-done:
++			return
++		default:
++		}
++		next.PatchFrom(mapper)
++		if h, _ := next.FindHostByIP(ip); h != "alias.test" {
++			<-done
++			t.Fatalf("clone leaked intermediate host %q, want alias.test", h)
++		}
++	}
++}
++
++func TestServerSetServiceConcurrentServeDNS(t *testing.T) {
++	ip := netip.MustParseAddr("198.51.100.26")
++	r := NewResolverFromClient(staticDNSClient{
++		addr: "mock",
++		resp: func(m *D.Msg) *D.Msg { return makeAReply(m, ip, 60) },
++	})
++	mk := func() *Service { return NewService(r, NewEnhancer(EnhancerConfig{EnhancedMode: C.DNSMapping})) }
++	srv := new(Server)
++	srv.SetService(mk())
++	h := srv.UDPHandler()
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		for range 250 {
++			h.ServeDNS(nopDNSWriter{}, new(D.Msg).SetQuestion("request.test.", D.TypeA))
++		}
++	}()
++	for range 250 {
++		srv.SetService(mk())
++	}
++	<-done
++}
 diff --git a/dns/middleware.go b/dns/middleware.go
-index 7bbb5b9..2bf3912 100644
+index 7bbb5b9..0470f07 100644
 --- a/dns/middleware.go
 +++ b/dns/middleware.go
-@@ -47,6 +47,23 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
+@@ -47,6 +47,20 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
  						resp.Id = r.Id
  						resp.Question = r.Question
  						handleCName(resp, record.Domain)
 +						if obs, _ := ctx.Value(refreshCallbackKey{}).(*refreshObserver); obs != nil {
-+							if obs.recordMapping {
-+								recordMapping(mapping, r.Question[0], resp)
-+							}
 +							domain := record.Domain
 +							origQ := append([]D.Question(nil), r.Question...)
 +							prev := obs.transform
@@ -693,7 +811,7 @@ index 7bbb5b9..2bf3912 100644
  					}
  					return resp, err
  				}
-@@ -96,6 +113,20 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
+@@ -96,6 +110,20 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
  	}
  }
  
@@ -714,7 +832,7 @@ index 7bbb5b9..2bf3912 100644
  func withMapping(mapping *lru.LruCache[netip.Addr, string]) middleware {
  	return func(next handler) handler {
  		if mapping == nil {
-@@ -113,35 +144,9 @@ func withMapping(mapping *lru.LruCache[netip.Addr, string]) middleware {
+@@ -113,35 +141,10 @@ func withMapping(mapping *lru.LruCache[netip.Addr, string]) middleware {
  				return nil, err
  			}
  
@@ -747,9 +865,10 @@ index 7bbb5b9..2bf3912 100644
 -				}
 -
 -				mapping.SetWithExpire(ip, host, time.Now().Add(time.Second*time.Duration(ttl)))
-+			recordMapping(mapping, q, msg)
 +			if obs, _ := ctx.Value(refreshCallbackKey{}).(*refreshObserver); obs != nil {
 +				obs.recordMapping = true
++			} else {
++				recordMapping(mapping, q, msg)
  			}
  
  			return msg, nil
@@ -797,34 +916,81 @@ index d3af63b..412e020 100644
  		}
  	}()
 diff --git a/dns/server.go b/dns/server.go
-index 68a3b18..37e5091 100644
+index 68a3b18..8486320 100644
 --- a/dns/server.go
 +++ b/dns/server.go
-@@ -58,6 +58,9 @@ func (s *Server) TCPHandler() D.Handler {
+@@ -3,6 +3,7 @@ package dns
+ import (
+ 	"context"
+ 	"net"
++	"sync"
+ 
+ 	"github.com/metacubex/mihomo/common/sockopt"
+ 	"github.com/metacubex/mihomo/component/resolver"
+@@ -20,11 +21,18 @@ var (
+ )
+ 
+ type Server struct {
++	mu        sync.RWMutex
+ 	service   resolver.Service
+ 	tcpServer *D.Server
+ 	udpServer *D.Server
+ }
+ 
++func (s *Server) currentService() resolver.Service {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	return s.service
++}
++
+ type serverHandler struct {
+ 	*Server
+ 	isUDP bool
+@@ -32,7 +40,14 @@ type serverHandler struct {
+ 
+ // ServeDNS implement D.Handler ServeDNS
+ func (s serverHandler) ServeDNS(w D.ResponseWriter, r *D.Msg) {
+-	msg, err := s.service.ServeMsg(context.Background(), r)
++	svc := s.currentService()
++	if svc == nil {
++		m := new(D.Msg)
++		m.SetRcode(r, D.RcodeServerFailure)
++		w.WriteMsg(m)
++		return
++	}
++	msg, err := svc.ServeMsg(context.Background(), r)
+ 	if err != nil {
+ 		m := new(D.Msg)
+ 		m.SetRcode(r, D.RcodeServerFailure)
+@@ -58,7 +73,13 @@ func (s *Server) TCPHandler() D.Handler {
  }
  
  func (s *Server) SetService(service resolver.Service) {
-+	if old, ok := s.service.(*Service); ok && old != service {
-+		old.Close()
-+	}
++	s.mu.Lock()
++	old := s.service
  	s.service = service
++	s.mu.Unlock()
++	if prev, ok := old.(*Service); ok && prev != service {
++		prev.Close()
++	}
  }
  
-@@ -72,6 +75,9 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Service) error {
+@@ -72,6 +93,9 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
  	if server.udpServer != nil {
  		_ = server.udpServer.Shutdown()
  	}
-+	if old, ok := server.service.(*Service); ok && old != service {
++	if old, ok := server.currentService().(*Service); ok && old != service {
 +		old.Close()
 +	}
  	server = &Server{}
  	address = ""
  	if addr == "" || lc == nil || service == nil {
 diff --git a/dns/service.go b/dns/service.go
-index f81ed95..08b4c0a 100644
+index f81ed95..49737f9 100644
 --- a/dns/service.go
 +++ b/dns/service.go
-@@ -5,37 +5,73 @@ import (
+@@ -5,37 +5,93 @@ import (
  	"errors"
  	"net/netip"
  	"strings"
@@ -878,13 +1044,33 @@ index f81ed95..08b4c0a 100644
 -					return nil, err
 -				}
 +	q := msg.Question[0]
-+	observer := s.observer(q)
-+	if err := observeAnswer(observer, q, r, query.Type() == icontext.DNSTypeHost); err != nil {
++	includeLocal := query.Type() == icontext.DNSTypeHost
++	recordMap := ref.recordMapping && s.mapping != nil
++
++	var (
++		closed   bool
++		observer answerObserver
++	)
++	if err := func() error {
++		s.mu.RLock()
++		defer s.mu.RUnlock()
++		closed = s.closed
++		if closed {
++			return nil
++		}
++		observer = s.observerLocked(q)
++		if err := observeAnswer(observer, q, r, includeLocal); err != nil {
++			return err
++		}
++		if recordMap {
++			recordMapping(s.mapping, q, r)
++		}
++		return nil
++	}(); err != nil {
 +		return nil, err
 +	}
 +
-+	recordMap := ref.recordMapping && s.mapping != nil
-+	if observer != nil || recordMap {
++	if !closed && (observer != nil || recordMap) {
 +		transform := ref.transform
 +		ref.fn = func(refreshed *D.Msg) {
 +			if refreshed == nil || refreshed.Rcode != D.RcodeSuccess {
@@ -906,10 +1092,11 @@ index f81ed95..08b4c0a 100644
  			}
  		}
  	}
-@@ -54,7 +90,20 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+@@ -54,7 +110,18 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
  	return r, nil
  }
  
+-func (s *Service) observer(q D.Question) answerObserver {
 +func observeAnswer(observer answerObserver, q D.Question, r *D.Msg, includeLocal bool) error {
 +	if observer == nil || r == nil || r.Rcode != D.RcodeSuccess {
 +		return nil
@@ -921,13 +1108,21 @@ index f81ed95..08b4c0a 100644
 +	return observer(strings.TrimSuffix(strings.ToLower(q.Name), "."), ttls)
 +}
 +
- func (s *Service) observer(q D.Question) answerObserver {
-+	s.mu.RLock()
-+	defer s.mu.RUnlock()
++func (s *Service) observerLocked(q D.Question) answerObserver {
  	if q.Qclass == D.ClassINET {
  		switch q.Qtype {
  		case D.TypeA:
-@@ -70,6 +119,7 @@ var _ resolver.Service = (*Service)(nil)
+@@ -66,10 +133,17 @@ func (s *Service) observer(q D.Question) answerObserver {
+ 	return nil
+ }
+ 
++func (s *Service) observer(q D.Question) answerObserver {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	return s.observerLocked(q)
++}
++
+ var _ resolver.Service = (*Service)(nil)
  
  func NewService(resolver resolver.Resolver, mapper *ResolverEnhancer) *Service {
  	s := &Service{handler: newHandler(resolver, mapper)}
