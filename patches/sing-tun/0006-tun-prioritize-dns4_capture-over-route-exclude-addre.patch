@@ -1,0 +1,88 @@
+From c5ac8ff261851cfa19007a5fedadedecae406aa9 Mon Sep 17 00:00:00 2001
+From: Xiaoyi Shi <ashi009@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:00:09 +0800
+Subject: [PATCH] tun: prioritize dns4_capture over route-exclude-address-set
+ and exempt uncaptured excludes from UDP rejection
+
+Evaluate inet4_route_exclude_address_set after @dns4_capture in capture_ports so DNS-learned proxied/rejected domains keep winning, and exempt uncaptured non-FakeIP exclude-set destinations from capture_udp_reject so direct CN HTTPDNS QUIC flows are not rejected.
+---
+ capture_policy_linux.go | 58 ++++++++++++++++++++++-------------------
+ 1 file changed, 31 insertions(+), 27 deletions(-)
+
+diff --git a/capture_policy_linux.go b/capture_policy_linux.go
+index 65287d9..bf56059 100644
+--- a/capture_policy_linux.go
++++ b/capture_policy_linux.go
+@@ -215,17 +215,6 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
+ 	for _, n := range p.UDPBypass {
+ 		add(policy, append(proto(unix.IPPROTO_UDP), port(n)...), bypass)
+ 	}
+-	// Reuse the provider-backed set, including live updates. This must run
+-	// before UDP conntrack marks are restored, not only in the NAT chain.
+-	// Fake addresses still need Mihomo even if a provider includes them.
+-	if len(*r.routeExcludeAddressSet) > 0 {
+-		var matches []expr.Any
+-		if p.FakeIP.IsValid() {
+-			matches = prefixExpr(p.FakeIP, false, true)
+-		}
+-		matches = append(matches, nftablesCreateDestinationIPSetExprs(routeExcludeAddressSetID, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false)...)
+-		add(policy, matches, bypass)
+-	}
+ 	// Only TCP/UDP can reach the transport-port expression below.
+ 	transport := nft.AddChain(&nftables.Chain{Table: table, Name: "capture_ports"})
+ 	for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
+@@ -235,23 +224,38 @@ func (r *autoRedirect) setupCapturePolicy(nft *nftables.Conn, table *nftables.Ta
+ 	if p.FakeIP.IsValid() {
+ 		add(transport, prefixExpr(p.FakeIP, false, false), &expr.Verdict{Kind: expr.VerdictReturn})
+ 	}
+-	if p.DNSBypassDomainSet != "" || p.DNSBypassRules {
+-		for _, entry := range []struct {
+-			name    string
+-			verdict expr.VerdictKind
+-		}{{dnsDirectSet, expr.VerdictAccept}, {dnsCaptureSet, expr.VerdictReturn}} {
+-			set := captureDNSSet(table, entry.name)
+-			if err := nft.AddSet(set, nil); err != nil {
+-				return err
+-			}
+-			matches := nftablesCreateDestinationIPSetExprs(set.ID, set.Name, nftables.TableFamilyIPv4, false)
+-			add(transport, matches, &expr.Verdict{Kind: entry.verdict})
+-			if entry.name == dnsDirectSet && reject != nil {
+-				for _, n := range p.UDPRejectOutsideDNSBypass {
+-					outside := nftablesCreateDestinationIPSetExprs(set.ID, set.Name, nftables.TableFamilyIPv4, true)
+-					add(reject, append(port(n), outside...), &expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 3}) // ICMPv4 port unreachable
+-				}
++	dnsBypassEnabled := p.DNSBypassDomainSet != "" || p.DNSBypassRules
++	var directSet, captureSet *nftables.Set
++	if dnsBypassEnabled {
++		directSet = captureDNSSet(table, dnsDirectSet)
++		captureSet = captureDNSSet(table, dnsCaptureSet)
++		if err := nft.AddSet(directSet, nil); err != nil {
++			return err
++		}
++		if err := nft.AddSet(captureSet, nil); err != nil {
++			return err
++		}
++		add(transport, nftablesCreateDestinationIPSetExprs(directSet.ID, directSet.Name, nftables.TableFamilyIPv4, false), bypass)
++		add(transport, nftablesCreateDestinationIPSetExprs(captureSet.ID, captureSet.Name, nftables.TableFamilyIPv4, false), &expr.Verdict{Kind: expr.VerdictReturn})
++	}
++	// Reuse the provider-backed set as a fallback after @dns4_capture so DNS-learned
++	// proxied/rejected domains keep winning (FakeIP already returned above).
++	if len(*r.routeExcludeAddressSet) > 0 {
++		add(transport, nftablesCreateDestinationIPSetExprs(routeExcludeAddressSetID, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false), bypass)
++	}
++	if reject != nil && dnsBypassEnabled {
++		add(reject, nftablesCreateDestinationIPSetExprs(directSet.ID, directSet.Name, nftables.TableFamilyIPv4, false), bypass)
++		if len(*r.routeExcludeAddressSet) > 0 {
++			var matches []expr.Any
++			if p.FakeIP.IsValid() {
++				matches = prefixExpr(p.FakeIP, false, true)
+ 			}
++			matches = append(matches, nftablesCreateDestinationIPSetExprs(captureSet.ID, captureSet.Name, nftables.TableFamilyIPv4, true)...)
++			matches = append(matches, nftablesCreateDestinationIPSetExprs(routeExcludeAddressSetID, "inet4_route_exclude_address_set", nftables.TableFamilyIPv4, false)...)
++			add(reject, matches, bypass)
++		}
++		for _, n := range p.UDPRejectOutsideDNSBypass {
++			add(reject, port(n), &expr.Reject{Type: unix.NFT_REJECT_ICMP_UNREACH, Code: 3}) // ICMPv4 port unreachable
+ 		}
+ 	}
+ 	for _, n := range p.Ports {

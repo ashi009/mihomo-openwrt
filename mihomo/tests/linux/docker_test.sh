@@ -61,6 +61,7 @@ ip addr add 192.0.2.1/24 dev lo
   docker run --rm \
     --privileged --network none \
     --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 \
+    --sysctl net.ipv4.icmp_ratelimit=0 \
     -v "${WORK_DIR}/test:/test:ro" \
     -v "${WORK_DIR}/scripts:/scripts:ro" \
     mihomo-native-test:local \
