@@ -1,4 +1,4 @@
-From 8207ef38f6884ed86972d9f570e52ef763252770 Mon Sep 17 00:00:00 2001
+From 7f7492d2b3c7f524728893caa8451fb1d6c3b146 Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 17:56:16 +0800
 Subject: [PATCH] dialer: stagger multi-IP attempts (RFC 8305-inspired)
@@ -6,13 +6,13 @@ Subject: [PATCH] dialer: stagger multi-IP attempts (RFC 8305-inspired)
 Replace sequential multi-IP dialing with RFC 8305-inspired 250ms staggered attempts so healthy hosts open only one socket while blackholed first IPs fall back quickly instead of stalling for DefaultTCPTimeout (5s). Cancel the losing family in dualStackDialContext, avoid tearing down shared MASQUE underlay connections on canceled attempts, cancel pending MASQUE CONNECT streams on context cancellation, and replace the timer on early error to avoid pre-Go 1.23 stale-tick races.
 ---
  component/dialer/dialer.go      |  94 +++++++-
- component/dialer/dialer_test.go | 366 ++++++++++++++++++++++++++++++++
- transport/masque/l4proxy.go     |   9 +-
- 3 files changed, 461 insertions(+), 8 deletions(-)
+ component/dialer/dialer_test.go | 393 ++++++++++++++++++++++++++++++++
+ transport/masque/l4proxy.go     |  12 +-
+ 3 files changed, 491 insertions(+), 8 deletions(-)
  create mode 100644 component/dialer/dialer_test.go
 
 diff --git a/component/dialer/dialer.go b/component/dialer/dialer.go
-index 6a05c8b..7514475 100644
+index 6a05c8b..ce628e2 100644
 --- a/component/dialer/dialer.go
 +++ b/component/dialer/dialer.go
 @@ -23,6 +23,7 @@ const (
@@ -112,7 +112,7 @@ index 6a05c8b..7514475 100644
 +		nextIdx++
 +		inFlight++
 +		if nextIdx < len(ips) {
-+			if reuseTimer && timer != nil {
++			if reuseTimer {
 +				timer.Reset(staggerDelay)
 +			} else {
 +				stopTimer()
@@ -153,10 +153,10 @@ index 6a05c8b..7514475 100644
  
 diff --git a/component/dialer/dialer_test.go b/component/dialer/dialer_test.go
 new file mode 100644
-index 0000000..64f19f1
+index 0000000..26ff0a5
 --- /dev/null
 +++ b/component/dialer/dialer_test.go
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,393 @@
 +package dialer
 +
 +import (
@@ -164,11 +164,12 @@ index 0000000..64f19f1
 +	"errors"
 +	"net"
 +	"net/netip"
-+	"slices"
 +	"sync"
 +	"sync/atomic"
 +	"testing"
 +	"time"
++
++	"golang.org/x/exp/slices"
 +)
 +
 +type mockConn struct {
@@ -274,8 +275,10 @@ index 0000000..64f19f1
 +		return conn2, nil
 +	})))
 +
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
 +	start = time.Now()
-+	conn, err := staggeredDialContextWithDelay(context.Background(), "tcp4", []netip.Addr{ip1, ip2}, "443", opt, 60*time.Millisecond)
++	conn, err := staggeredDialContextWithDelay(ctx, "tcp4", []netip.Addr{ip1, ip2}, "443", opt, 60*time.Millisecond)
 +	if err != nil {
 +		t.Fatalf("staggeredDialContextWithDelay: %v", err)
 +	}
@@ -326,10 +329,12 @@ index 0000000..64f19f1
 +	ip1 := netip.MustParseAddr("198.51.100.1")
 +	ip2 := netip.MustParseAddr("198.51.100.2")
 +	ip3 := netip.MustParseAddr("198.51.100.3")
++	ip4 := netip.MustParseAddr("198.51.100.4")
 +
 +	conn1 := newMockConn("198.51.100.1:443")
-+	thirdStarted := make(chan struct{})
++	fourthStarted := make(chan struct{})
 +	thirdCanceled := make(chan struct{})
++	fourthCanceled := make(chan struct{})
 +
 +	var mu sync.Mutex
 +	var order []string
@@ -341,7 +346,7 @@ index 0000000..64f19f1
 +		switch addr {
 +		case "198.51.100.1:443":
 +			select {
-+			case <-thirdStarted:
++			case <-fourthStarted:
 +				return conn1, nil
 +			case <-ctx.Done():
 +				return nil, ctx.Err()
@@ -349,16 +354,22 @@ index 0000000..64f19f1
 +		case "198.51.100.2:443":
 +			return nil, errors.New("second failed")
 +		case "198.51.100.3:443":
-+			close(thirdStarted)
 +			<-ctx.Done()
 +			close(thirdCanceled)
++			return nil, ctx.Err()
++		case "198.51.100.4:443":
++			close(fourthStarted)
++			<-ctx.Done()
++			close(fourthCanceled)
 +			return nil, ctx.Err()
 +		default:
 +			return nil, errors.New("unexpected addr")
 +		}
 +	})))
 +
-+	conn, err := staggeredDialContextWithDelay(context.Background(), "tcp4", []netip.Addr{ip1, ip2, ip3}, "443", opt, 25*time.Millisecond)
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	conn, err := staggeredDialContextWithDelay(ctx, "tcp4", []netip.Addr{ip1, ip2, ip3, ip4}, "443", opt, 25*time.Millisecond)
 +	if err != nil {
 +		t.Fatalf("staggeredDialContextWithDelay: %v", err)
 +	}
@@ -366,9 +377,10 @@ index 0000000..64f19f1
 +		t.Fatalf("got conn %v, want slow first winner %v", conn, conn1)
 +	}
 +	waitClosed(t, thirdCanceled, "third dial context cancellation")
++	waitClosed(t, fourthCanceled, "fourth dial context cancellation")
 +	mu.Lock()
 +	defer mu.Unlock()
-+	wantOrder := []string{"198.51.100.1:443", "198.51.100.2:443", "198.51.100.3:443"}
++	wantOrder := []string{"198.51.100.1:443", "198.51.100.2:443", "198.51.100.3:443", "198.51.100.4:443"}
 +	if !slices.Equal(order, wantOrder) {
 +		t.Fatalf("order = %v, want %v", order, wantOrder)
 +	}
@@ -484,18 +496,28 @@ index 0000000..64f19f1
 +		netip.MustParseAddr("2001:db8::3"),
 +	}
 +	v4Conn := newMockConn("198.51.100.1:443")
++	v6Started := make(chan struct{})
 +	v6Canceled := make(chan struct{})
++	v6Returned := make(chan struct{})
 +
 +	var mu sync.Mutex
 +	var v6Dialed []string
 +
 +	opt := applyOptions(WithNetDialer(NetDialerFunc(func(ctx context.Context, _, addr string) (net.Conn, error) {
 +		if addr == "198.51.100.1:443" {
-+			return v4Conn, nil
++			select {
++			case <-v6Started:
++				return v4Conn, nil
++			case <-ctx.Done():
++				return nil, ctx.Err()
++			}
 +		}
 +		mu.Lock()
 +		v6Dialed = append(v6Dialed, addr)
 +		mu.Unlock()
++		if addr == "[2001:db8::1]:443" {
++			close(v6Started)
++		}
 +		<-ctx.Done()
 +		if addr == "[2001:db8::1]:443" {
 +			close(v6Canceled)
@@ -504,10 +526,15 @@ index 0000000..64f19f1
 +	})))
 +
 +	shortStagger := func(ctx context.Context, network string, ips []netip.Addr, port string, opt option) (net.Conn, error) {
++		if len(ips) > 0 && ips[0].Is6() {
++			defer close(v6Returned)
++		}
 +		return staggeredDialContextWithDelay(ctx, network, ips, port, opt, 25*time.Millisecond)
 +	}
 +
-+	conn, err := dualStackDialContext(context.Background(), shortStagger, "tcp", ips, "443", opt)
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	conn, err := dualStackDialContext(ctx, shortStagger, "tcp", ips, "443", opt)
 +	if err != nil {
 +		t.Fatalf("dualStackDialContext: %v", err)
 +	}
@@ -515,16 +542,16 @@ index 0000000..64f19f1
 +		t.Fatalf("got conn %v, want %v", conn, v4Conn)
 +	}
 +	waitClosed(t, v6Canceled, "losing IPv6 family cancellation")
-+	time.Sleep(80 * time.Millisecond)
++	waitClosed(t, v6Returned, "losing IPv6 family return")
 +
 +	mu.Lock()
 +	defer mu.Unlock()
-+	if len(v6Dialed) > 1 {
++	if !slices.Equal(v6Dialed, []string{"[2001:db8::1]:443"}) {
 +		t.Fatalf("losing IPv6 family kept dialing after IPv4 won: %v", v6Dialed)
 +	}
 +}
 diff --git a/transport/masque/l4proxy.go b/transport/masque/l4proxy.go
-index 32ed166..0b4708d 100644
+index 32ed166..fa50a5c 100644
 --- a/transport/masque/l4proxy.go
 +++ b/transport/masque/l4proxy.go
 @@ -93,9 +93,16 @@ func (c *L4Client) DialContext(ctx context.Context, network, address string) (ne
@@ -545,3 +572,13 @@ index 32ed166..0b4708d 100644
  	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "https://"+address, nil)
  	if err != nil {
  		return nil, err
+@@ -111,6 +118,9 @@ func (c *L4Client) DialContext(ctx context.Context, network, address string) (ne
+ 	if response.StatusCode < 200 || response.StatusCode > 299 {
+ 		return nil, fmt.Errorf("CONNECT rejected with status %d", response.StatusCode)
+ 	}
++	if !stop() {
++		return nil, ctx.Err()
++	}
+ 	return &l4StreamConn{stream, clientConn}, nil
+ }
+ 
