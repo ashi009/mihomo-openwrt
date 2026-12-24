@@ -1,4 +1,4 @@
-From b80e81ae2a115f59e69f5364abf4182e771ff2de Mon Sep 17 00:00:00 2001
+From 9ffdc8e11a887fb4487512bc39284b13de37cede Mon Sep 17 00:00:00 2001
 From: Xiaoyi Shi <ashi009@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 17:59:44 +0800
 Subject: [PATCH] dns: observe background stale-cache refreshes
@@ -7,13 +7,13 @@ Use a request-scoped refreshObserver gated behind ServeMsg returning so stale-ca
 ---
  common/lru/lrucache.go   |   4 +-
  dns/capture.go           |   2 +
- dns/capture_test.go      | 724 +++++++++++++++++++++++++++++++++++++++
- dns/middleware.go        |  61 ++--
+ dns/capture_test.go      | 782 +++++++++++++++++++++++++++++++++++++++
+ dns/middleware.go        |  61 +--
  dns/resolver.go          |  22 +-
- dns/server.go            |  26 +-
- dns/service.go           |  92 ++++-
+ dns/server.go            |  25 +-
+ dns/service.go           |  85 ++++-
  hub/executor/executor.go |   4 +
- 8 files changed, 893 insertions(+), 42 deletions(-)
+ 8 files changed, 943 insertions(+), 42 deletions(-)
 
 diff --git a/common/lru/lrucache.go b/common/lru/lrucache.go
 index 4afe8e0..e03c3b5 100644
@@ -44,7 +44,7 @@ index c91af3c..7a173a7 100644
  	s.onIPv4 = func(host string, ttls map[netip.Addr]uint32) error {
  		routable := ttls
 diff --git a/dns/capture_test.go b/dns/capture_test.go
-index 1bea2c3..d67c378 100644
+index 1bea2c3..4f9d75d 100644
 --- a/dns/capture_test.go
 +++ b/dns/capture_test.go
 @@ -1,10 +1,20 @@
@@ -68,7 +68,7 @@ index 1bea2c3..d67c378 100644
  )
  
  func TestCapturePublisherCaptureWins(t *testing.T) {
-@@ -112,3 +122,717 @@ func TestCapturePublisherConcurrentRace(t *testing.T) {
+@@ -112,3 +122,775 @@ func TestCapturePublisherConcurrentRace(t *testing.T) {
  	}
  	wg.Wait()
  }
@@ -704,8 +704,8 @@ index 1bea2c3..d67c378 100644
 +		<-started
 +		svc.Close()
 +		close(release)
-+		if err := <-done; err != nil {
-+			t.Fatal(err)
++		if err := <-done; !errors.Is(err, errServiceClosed) {
++			t.Fatalf("got err %v, want %v", err, errServiceClosed)
 +		}
 +		synctest.Wait()
 +		if len(called) != 0 || mapper.mapping.Exist(ip) {
@@ -785,6 +785,64 @@ index 1bea2c3..d67c378 100644
 +		srv.SetService(mk())
 +	}
 +	<-done
++}
++
++func TestServerSetServiceDrainsBeforeExpose(t *testing.T) {
++	ip := netip.MustParseAddr("198.51.100.27")
++	decisions := make(chan string, 2)
++	started, release := make(chan struct{}), make(chan struct{})
++	makeSvc := func(old bool) *Service {
++		r := NewResolverFromClient(staticDNSClient{
++			addr: "mock",
++			resp: func(m *D.Msg) *D.Msg { return makeAReply(m, ip, 60) },
++		})
++		svc := NewService(r, NewEnhancer(EnhancerConfig{EnhancedMode: C.DNSMapping}))
++		p := NewCapturePublisher(func(h string) bool { return h == "direct.test" }, func(map[netip.Addr]uint32, bool) error {
++			if old {
++				close(started)
++				<-release
++				decisions <- "old DIRECT"
++			} else {
++				decisions <- "new CAPTURE"
++			}
++			return nil
++		})
++		svc.SetCaptureIPv4(p.Publish)
++		return svc
++	}
++
++	oldSvc, nextSvc := makeSvc(true), makeSvc(false)
++	srv := new(Server)
++	srv.SetService(oldSvc)
++	h := srv.UDPHandler()
++
++	oldDone := make(chan struct{})
++	go func() {
++		defer close(oldDone)
++		h.ServeDNS(nopDNSWriter{}, new(D.Msg).SetQuestion("direct.test.", D.TypeA))
++	}()
++	<-started
++
++	swapped := make(chan struct{})
++	go func() {
++		srv.SetService(nextSvc)
++		close(swapped)
++	}()
++
++	select {
++	case <-swapped:
++		t.Fatal("SetService returned while old publication was still in flight")
++	case <-time.After(30 * time.Millisecond):
++	}
++	close(release)
++	<-oldDone
++	<-swapped
++
++	h.ServeDNS(nopDNSWriter{}, new(D.Msg).SetQuestion("reject.test.", D.TypeA))
++	first, second := <-decisions, <-decisions
++	if first != "old DIRECT" || second != "new CAPTURE" {
++		t.Fatalf("publication order = %s -> %s, want old DIRECT -> new CAPTURE", first, second)
++	}
 +}
 diff --git a/dns/middleware.go b/dns/middleware.go
 index 7bbb5b9..0470f07 100644
@@ -916,7 +974,7 @@ index d3af63b..412e020 100644
  		}
  	}()
 diff --git a/dns/server.go b/dns/server.go
-index 68a3b18..8486320 100644
+index 68a3b18..f42fe5e 100644
 --- a/dns/server.go
 +++ b/dns/server.go
 @@ -3,6 +3,7 @@ package dns
@@ -962,21 +1020,19 @@ index 68a3b18..8486320 100644
  	if err != nil {
  		m := new(D.Msg)
  		m.SetRcode(r, D.RcodeServerFailure)
-@@ -58,7 +73,13 @@ func (s *Server) TCPHandler() D.Handler {
+@@ -58,6 +73,11 @@ func (s *Server) TCPHandler() D.Handler {
  }
  
  func (s *Server) SetService(service resolver.Service) {
 +	s.mu.Lock()
-+	old := s.service
- 	s.service = service
-+	s.mu.Unlock()
-+	if prev, ok := old.(*Service); ok && prev != service {
++	defer s.mu.Unlock()
++	if prev, ok := s.service.(*Service); ok && prev != service {
 +		prev.Close()
 +	}
+ 	s.service = service
  }
  
- func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Service) error {
-@@ -72,6 +93,9 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+@@ -72,6 +92,9 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
  	if server.udpServer != nil {
  		_ = server.udpServer.Shutdown()
  	}
@@ -987,10 +1043,10 @@ index 68a3b18..8486320 100644
  	address = ""
  	if addr == "" || lc == nil || service == nil {
 diff --git a/dns/service.go b/dns/service.go
-index f81ed95..49737f9 100644
+index f81ed95..8384c36 100644
 --- a/dns/service.go
 +++ b/dns/service.go
-@@ -5,37 +5,93 @@ import (
+@@ -5,37 +5,91 @@ import (
  	"errors"
  	"net/netip"
  	"strings"
@@ -1003,6 +1059,8 @@ index f81ed95..49737f9 100644
  	D "github.com/miekg/dns"
  )
  
++var errServiceClosed = errors.New("dns service closed")
++
  type Service struct {
  	handler        handler
 +	mapping        *lru.LruCache[netip.Addr, string]
@@ -1047,16 +1105,12 @@ index f81ed95..49737f9 100644
 +	includeLocal := query.Type() == icontext.DNSTypeHost
 +	recordMap := ref.recordMapping && s.mapping != nil
 +
-+	var (
-+		closed   bool
-+		observer answerObserver
-+	)
++	var observer answerObserver
 +	if err := func() error {
 +		s.mu.RLock()
 +		defer s.mu.RUnlock()
-+		closed = s.closed
-+		if closed {
-+			return nil
++		if s.closed {
++			return errServiceClosed
 +		}
 +		observer = s.observerLocked(q)
 +		if err := observeAnswer(observer, q, r, includeLocal); err != nil {
@@ -1070,7 +1124,7 @@ index f81ed95..49737f9 100644
 +		return nil, err
 +	}
 +
-+	if !closed && (observer != nil || recordMap) {
++	if observer != nil || recordMap {
 +		transform := ref.transform
 +		ref.fn = func(refreshed *D.Msg) {
 +			if refreshed == nil || refreshed.Rcode != D.RcodeSuccess {
@@ -1092,7 +1146,7 @@ index f81ed95..49737f9 100644
  			}
  		}
  	}
-@@ -54,7 +110,18 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
+@@ -54,7 +108,18 @@ func (s *Service) ServeMsg(ctx context.Context, msg *D.Msg) (*D.Msg, error) {
  	return r, nil
  }
  
@@ -1112,15 +1166,10 @@ index f81ed95..49737f9 100644
  	if q.Qclass == D.ClassINET {
  		switch q.Qtype {
  		case D.TypeA:
-@@ -66,10 +133,17 @@ func (s *Service) observer(q D.Question) answerObserver {
+@@ -66,10 +131,12 @@ func (s *Service) observer(q D.Question) answerObserver {
  	return nil
  }
  
-+func (s *Service) observer(q D.Question) answerObserver {
-+	s.mu.RLock()
-+	defer s.mu.RUnlock()
-+	return s.observerLocked(q)
-+}
 +
  var _ resolver.Service = (*Service)(nil)
  
