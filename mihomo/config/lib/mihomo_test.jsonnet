@@ -15,6 +15,7 @@ local baseIp = mihomo.IpSet {
 local baseAuto = mihomo.AutoGroup {
   name: 'Auto',
   providers: ['main'],
+  expectedStatus: '200',
   helper: 123,
 };
 
@@ -55,9 +56,13 @@ local cases = {
     });
     local nativeAuto = [g for g in native['proxy-groups'] if g.name == 'Auto'][0];
     local flclashAuto = [g for g in flclash['proxy-groups'] if g.name == 'Auto'][0];
+    local nativeSelect = [g for g in native['proxy-groups'] if g.name == 'Proxy'][0];
     assert std.set([g.name for g in native['proxy-groups']]) == std.set(['Auto', 'Proxy']) : 'expected auto-collected proxy-groups';
     assert !std.objectHas(native, 'extra') && !std.objectHas(native, 'note') : 'extra external fields must not leak into finalize output';
     assert !std.objectHas(nativeAuto, 'helper') : 'extra group field must not leak';
+    assert nativeAuto['expected-status'] == '200' : 'expected expected-status on Native AutoGroup';
+    assert flclashAuto['expected-status'] == '200' : 'expected expected-status on FlClash AutoGroup';
+    assert !std.objectHas(nativeSelect, 'expected-status') : 'select group must not emit expected-status';
     assert !std.objectHas(native['rule-providers'].cn, 'meta') : 'extra ruleset field must not leak';
     assert !std.objectHas(native['proxy-providers'].main, 'owner') : 'extra subscription field must not leak';
     assert nativeAuto.type == 'smart' : 'expected AutoGroup to project to smart on Native';
