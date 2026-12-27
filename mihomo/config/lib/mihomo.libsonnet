@@ -95,6 +95,7 @@ local projectGroup(g, useSmart) =
     'exclude-filter': g.excludeFilter,
     'empty-fallback': if g.emptyFallback != null then refName(g.emptyFallback) else null,
     url: if resolvedType != 'select' then g.testUrl else null,
+    'expected-status': if resolvedType != 'select' then g.expectedStatus else null,
     interval: if resolvedType != 'select' then g.interval else null,
     lazy: if resolvedType == 'fallback' then g.lazy else null,
     tolerance:
@@ -168,6 +169,7 @@ local Group = {
   filter: null,
   excludeFilter: null,
   emptyFallback: null,
+  expectedStatus: null,
 
   mihomo_:: projectGroup(vars, false),
 };
