@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/metacubex/bbolt v0.0.0-20260706163408-d4ec34ad7c48
-	github.com/metacubex/mihomo v0.0.0-00010101000000-62ccbcfdeb1b
+	github.com/metacubex/mihomo v0.0.0-00010101000000-1014944feda7
 	github.com/metacubex/nftables v0.0.0-20260426003805-208c2c1ba2cb
 	github.com/metacubex/sing-tun v0.4.30
 	github.com/miekg/dns v1.1.73

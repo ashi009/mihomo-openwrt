@@ -119,9 +119,9 @@ go_deps.archive_override(
         "//patches:mihomo/0009-dns-observe-background-stale-cache-refreshes.patch",
     ],
     path = "github.com/metacubex/mihomo",
-    sha256 = "37989c884a63c24c296b3c456520ff7d0dc90a20704e3a9894ba092079dd9761",
-    strip_prefix = "mihomo-62ccbcfdeb1bf3fb73129ddc62b9ada4c8781603",
-    urls = ["https://github.com/MetaCubeX/mihomo/archive/62ccbcfdeb1bf3fb73129ddc62b9ada4c8781603.tar.gz"],
+    sha256 = "37f4045f0f7413bb90ffcf03ca6e87f02a99a5e44508b694dd0b313f3986684b",
+    strip_prefix = "mihomo-1014944feda7d78a1fb37bac6ace5e79a443cfb2",
+    urls = ["https://github.com/MetaCubeX/mihomo/archive/1014944feda7d78a1fb37bac6ace5e79a443cfb2.tar.gz"],
 )
 go_deps.module_override(
     patch_strip = 1,
